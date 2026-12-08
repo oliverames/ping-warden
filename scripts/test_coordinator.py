@@ -55,7 +55,6 @@ def assemble(repo: Path, fixtures: Path) -> tuple[str, str]:
         "    private init() {",
         "    private init(harness: Void) {}\n\n    private init() {",
     )
-    # ifconfig would read this Mac's radio; the fixture supplies the line.
     source = replace_exactly_once(
         source,
         "    private func getAWDLInterfaceStatus() -> String {",
@@ -92,8 +91,6 @@ def main() -> None:
         source = scratch / "main.swift"
         binary = scratch / "coordinator-tests"
         source.write_text(unit)
-        # The fixture registries are single-threaded mutable state. App code is
-        # independently built with its normal strict-concurrency settings.
         subprocess.run([
             "xcrun", "swiftc", "-swift-version", "5",
             "-module-cache-path", str(scratch / "ModuleCache"),

@@ -1,12 +1,3 @@
-//
-//  CustomPingTargetStore.swift
-//  PingWarden
-//
-//  Persists user-defined ping targets to UserDefaults (App Group). Defaults
-//  injection lets the test suite hit an in-memory suite without polluting
-//  the real container.
-//
-
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -14,9 +5,6 @@ import Darwin
 import Glibc
 #endif
 
-/// Plain Codable record. Distinct from the view-layer `PingTarget` so this
-/// file stays pure Foundation and the test suite can exercise it via
-/// `swift test`.
 struct CustomPingTarget: Codable, Hashable, Identifiable {
     let id: UUID
     var displayName: String
@@ -63,12 +51,8 @@ final class CustomPingTargetStore {
         self.userDefaults = userDefaults
     }
 
-    /// Total length of a hostname per RFC 1035 — the same limit our
-    /// existing TCPProbe smoke test relies on to force a resolver failure.
     static let maxHostnameLength = 255
 
-    /// Validate user input. Returns `nil` on success or the first failure
-    /// reason. Trim whitespace before calling.
     static func validate(displayName: String, host: String, port: Int) -> CustomPingTargetValidationError? {
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -90,8 +74,6 @@ final class CustomPingTargetStore {
 
     private static func isHost(_ host: String) -> Bool {
         if host.contains(":") {
-            // A bare IPv6 address may include a local interface scope, as
-            // accepted by getaddrinfo. URL brackets and host:port are rejected.
             let pieces = host.split(separator: "%", omittingEmptySubsequences: false)
             guard pieces.count <= 2, let address = pieces.first else { return false }
             if pieces.count == 2 {
@@ -124,9 +106,6 @@ final class CustomPingTargetStore {
         return saveLocked(targets)
     }
 
-    // Mutations hold the lock across the whole read-modify-write so
-    // concurrent callers cannot interleave and lose writes.
-
     @discardableResult
     func add(_ target: CustomPingTarget) -> [CustomPingTarget] {
         lock.lock()
@@ -137,9 +116,6 @@ final class CustomPingTargetStore {
         return targets
     }
 
-    /// Puts a target back at a position in the list, clamped to its current
-    /// length, so undoing a removal restores the order the user saw. A target
-    /// whose id is already stored is left alone rather than duplicated.
     @discardableResult
     func insert(_ target: CustomPingTarget, at index: Int) -> [CustomPingTarget] {
         lock.lock()
@@ -180,8 +156,6 @@ final class CustomPingTargetStore {
         do {
             return try JSONDecoder().decode([CustomPingTarget].self, from: data)
         } catch {
-            // A corrupted blob shouldn't lock the user out of the feature.
-            // We surface an empty list and overwrite on the next save.
             return []
         }
     }

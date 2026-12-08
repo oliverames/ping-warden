@@ -1,5 +1,3 @@
-// Verify a complete Sparkle feed against the public key embedded in the app.
-// This runs in CI without any private key or Keychain access.
 import CryptoKit
 import Foundation
 

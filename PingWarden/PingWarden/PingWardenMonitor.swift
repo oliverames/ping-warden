@@ -2,8 +2,6 @@
 //  PingWardenMonitor.swift
 //  PingWarden
 //
-//  Controls the AWDL helper daemon via SMAppService and XPC.
-//
 //  Copyright (c) 2025-2026 Oliver Ames. All rights reserved.
 //  Licensed under the MIT License.
 //
@@ -13,10 +11,8 @@ import AppKit
 import ServiceManagement
 import os.log
 
-/// Unified logger for PingWardenMonitor - logs to both Console.app and file
 private let log = Logger(subsystem: "com.amesvt.pingwarden", category: "Monitor")
 
-/// Signpost for performance measurement
 private let signposter = OSSignposter(subsystem: "com.amesvt.pingwarden", category: "Performance")
 
 final class LockedValue<Value>: @unchecked Sendable {
@@ -35,159 +31,83 @@ final class LockedValue<Value>: @unchecked Sendable {
     }
 }
 
-/// Controls the AWDL helper daemon via SMAppService and XPC
-/// In v2.x, the helper runs as a bundled LaunchDaemon registered via SMAppService
-/// No more password prompts - just one-time system approval
-///
-/// Architecture (v2.x):
-/// - Helper binary bundled in Contents/MacOS/PingWardenHelper
-/// - Plist bundled in Contents/Library/LaunchDaemons/com.amesvt.pingwarden.helper.plist
-/// - Communication via XPC (com.amesvt.pingwarden.xpc)
-/// - Helper exits when app quits (via XPC connection invalidation)
 class PingWardenMonitor: @unchecked Sendable {
     static let shared = PingWardenMonitor()
 
-    /// XPC service name - must match MachServices key in plist
     private let xpcServiceName = "com.amesvt.pingwarden.xpc"
 
-    /// Plist filename for SMAppService - must match file in Contents/Library/LaunchDaemons/
     private let helperPlistName = "com.amesvt.pingwarden.helper.plist"
 
-    /// Maximum time to wait for registration approval (60 seconds)
     private let registrationTimeoutSeconds: TimeInterval = 60.0
 
-    /// Maximum XPC connection retry attempts
     private let maxXPCRetries = 3
 
-    /// How long the helper gets to answer a validation request.
     private var helperReplyTimeout: TimeInterval = 2.0
 
-    /// Pause between attempts while confirming the helper answers.
     private var helperRetryDelay: TimeInterval = 1.0
 
-    /// How long a declined protection command waits for the helper's reason.
     private var declineReasonTimeout: TimeInterval = 2.0
 
-    /// How long the helper gets to confirm turning protection on. On slower
-    /// Macs the helper confirmed 5 to 10 seconds after the request, so a
-    /// 5-second wait failed turn-ons the helper had agreed to
-    /// (PING-WARDEN-A, #145).
+    // On slower Macs the helper confirmed 5 to 10 seconds after the request.
     private var enableCommandTimeout: TimeInterval = 15.0
 
-    /// How long the helper gets to confirm turning protection off. The same
-    /// Macs time out turning protection off too (PING-WARDEN-B, #153).
     private var disableCommandTimeout: TimeInterval = 15.0
 
-    /// How much longer than its command's timeout a timed-out command's
-    /// event waits for the helper's late reply. The wait ends 30 seconds
-    /// after the command was sent, however late the timeout itself runs,
-    /// and the event then says no reply came.
     private var lateReplyGrace: TimeInterval = 15.0
 
-    /// Enable timeouts whose events wait for a late reply, by operation.
-    /// Main-thread confined.
     private var heldTimeoutReports: [UInt64: HelperProblemReport] = [:]
 
-    /// Reply attempts for a helper that was just registered or approved.
-    /// launchd starts it on the first connection, which can take longer
-    /// than an established helper on older Macs.
     private let freshRegistrationConfirmAttempts = 5
 
-    /// How often registration polling reads the approval status.
     private var registrationPollInterval: TimeInterval = 1.0
 
-    /// How long a Not Registered status must persist before polling treats
-    /// it as a failed registration. Apple documents Not Registered for a
-    /// service that re-registers, so a single read can be transient while
-    /// Background Task Management processes an approval.
     private var notRegisteredGraceSeconds: TimeInterval = 10.0
 
-    /// After a fresh registration, macOS shows its own approval
-    /// notification. Login Items opens only if approval is still pending
-    /// after this delay, so the two surfaces do not compete and a second
-    /// switch toggle does not revoke an approval just granted.
     private var loginItemsHandoffDelay: TimeInterval = 10.0
 
-    /// Registering again moments after unregistering (Repair's rebuild) can
-    /// be refused with Operation not permitted while Background Task
-    /// Management still holds the old record, leaving the status Not
-    /// Registered with no approval pending. Polling retries register() at
-    /// this interval, up to `refusedRegistrationRetries` times, before the
-    /// Not Registered grace period can end the attempt.
+    // Registering moments after unregistering can be refused with Operation not permitted.
     private var registrationRetryInterval: TimeInterval = 2.0
     private let refusedRegistrationRetries = 3
 
-    /// Current XPC retry count (protected by stateLock)
     private var _xpcRetryCount = 0
 
-    /// SMAppService instance for the helper daemon
     private lazy var helperService: SMAppService = {
         return SMAppService.daemon(plistName: helperPlistName)
     }()
 
-    /// XPC connection to the helper (use thread-safe accessor)
     private var _xpcConnection: NSXPCConnection?
 
-    /// Lock for thread-safe access to state
     private let stateLock = NSLock()
     private var _isMonitoring = false
     private var _confirmedMonitoring = false
 
-    /// Flag to prevent recursive registration
     private var _isRegisteringHelper = false
 
-    /// Counter to prevent infinite registration retries
     private var _registrationAttempts = 0
     private let maxRegistrationAttempts = 3
 
-    /// Flag to prevent re-entrant XPC invalidation handling
     private var _isHandlingInvalidation = false
 
-    /// Monotonic command token. A newer protection request invalidates older
-    /// replies so delayed XPC callbacks cannot overwrite the user's latest
-    /// choice after a rapid on/off transition or reconnect.
     private var _protectionOperationGeneration: UInt64 = 0
     private var _desiredProtectionEnabled = false
 
-    /// The operation the latest connection drop ended, and the token the
-    /// drop moved to. A command that ended this way failed; one a newer
-    /// command superseded did not.
     private var _operationEndedByConnectionDrop: (ended: UInt64, next: UInt64)?
 
-    /// Why the most recent protection command failed, or `nil` after a
-    /// success. Callers use it to tell a silent helper from one that
-    /// answered with a failure.
     private var _lastCommandFailure: HelperCommandFailure?
 
-    /// Why the most recent connection validation failed, kept so the helper
-    /// test can distinguish a connection error from a reply timeout.
     private var _lastConnectionFailure: HelperCommandFailure?
 
-    /// True while a repair rebuilds the helper's registration. The repair
-    /// tears the helper down on purpose, so reconnect exhaustion waits for
-    /// it instead of reporting a lost connection.
     private var _isRepairingHelper = false
     private var _reconnectDeferredForRepair = false
 
-    /// Everyone waiting on the repair in flight (main-thread confined).
-    /// Overlapping repairs join it instead of unregistering each other.
     private var repairCompletions: [@Sendable (Bool) -> Void] = []
 
-    /// The coordinator holds this while Repair restores current policy.
-    /// Reconnect validation must not send a second, untracked enable in
-    /// parallel with that reconciliation. Main-thread confined.
     var defersProtectionReassertion = false
 
-    /// The enable command awaiting the helper (main-thread confined). A
-    /// second enable while one is in flight joins it, so launch sends one
-    /// command instead of three and no reply supersedes its twin.
     private var pendingEnable: EnableRequest?
 
-    /// Stop commands awaiting the helper (main-thread confined).
     private var pendingStopCount = 0
 
-    /// Callers of one enable command. Main-thread confined; the unchecked
-    /// conformance lets the XPC reply closure carry it back to main.
     private final class EnableRequest: @unchecked Sendable {
         let operationID: UInt64
         var persistUserPreference: Bool
@@ -211,23 +131,10 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Receives, on the main queue, errors from paths nobody directly
-    /// asked for: reconnect exhaustion and a failed reassert. They must not
-    /// raise an alert over a game, so the coordinator publishes them where
-    /// the menu, Dashboard, and Settings already show errors.
     var automatedErrorHandler: (@Sendable (String) -> Void)?
 
-    /// Called on the main queue whenever the helper answers anything.
     var helperResponseHandler: (@Sendable () -> Void)?
 
-    /// Receives state breadcrumbs and helper problems for crash reporting,
-    /// from any thread. Signals hold enum values and error codes only.
-    /// The app forwards them to `CrashReporter`, which drops them while
-    /// reporting is off.
-    ///
-    /// `shared`'s initializer can restore protection before the app installs
-    /// the handler, so signals raised earlier are held (up to
-    /// `maxPendingTelemetry`) and delivered, in order, when it is set.
     var telemetryHandler: (@Sendable (HelperTelemetrySignal) -> Void)? {
         get { telemetryState.withValue { $0.handler } }
         set {
@@ -250,21 +157,12 @@ class PingWardenMonitor: @unchecked Sendable {
     private let telemetryState = LockedValue(TelemetryState())
     private let maxPendingTelemetry = 32
 
-    /// The most recent setup or repair failure, kept so a caller with its
-    /// own error surface can show it instead of a second alert. Main-thread
-    /// confined.
     private(set) var lastSetupFailureMessage: String?
 
-    /// Whether an alert should accompany the registration poll's timeout.
-    /// Main-thread confined, like the poll itself.
     private var pendingRegistrationPresentsErrors = true
 
-    /// Whether the current or most recent registration poll opened Login
-    /// Items, so setup can say that System Settings opened on its own.
-    /// Main-thread confined; reset by each new poll.
     private(set) var registrationOpenedLoginItems = false
 
-    /// Thread-safe access to XPC connection
     private var xpcConnection: NSXPCConnection? {
         get {
             stateLock.lock()
@@ -278,7 +176,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Thread-safe access to registration flag
     private var isRegisteringHelper: Bool {
         get {
             stateLock.lock()
@@ -292,7 +189,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Thread-safe access to XPC retry count
     private var xpcRetryCount: Int {
         get {
             stateLock.lock()
@@ -306,7 +202,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Thread-safe access to monitoring state
     private var isMonitoring: Bool {
         get {
             stateLock.lock()
@@ -321,47 +216,26 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Thread-safe registry of state-change observer callbacks.
     private let stateObservers = StateObserverRegistry()
 
-    /// Timer for polling registration status (main-thread confined)
     private var registrationTimer: Timer?
 
-    /// Timer for registration timeout (main-thread confined)
     private var registrationTimeoutTimer: Timer?
 
-    /// Progress of the in-flight registration poll, in system uptime
-    /// (main-thread confined). Reset by each new poll.
     private var registrationPollStartedAt: TimeInterval = 0
     private var registrationNotRegisteredSince: TimeInterval?
     private var registrationLastPolledStatus: SMAppService.Status?
     private var registrationOpensLoginItemsIfPending = false
-    /// The register() error a poll started from, kept so a registration
-    /// that never completes still reports what macOS said.
     private var registrationFailureDetail: String?
     private var registrationRetriesRemaining = 0
     private var registrationLastRetryAt: TimeInterval?
 
-    /// Last helper registration status read from SMAppService, and when
-    /// (system uptime). Protected by stateLock. Reading the status is a
-    /// synchronous call into the system, and the Dashboard and menu read it
-    /// several times per redraw, so UI reads share this value. Decisions
-    /// that register, repair, or command the helper still read it live.
     private var _cachedHelperStatus: SMAppService.Status?
-    /// The most recent status read from the system, kept when the cache is
-    /// invalidated. Diagnostics report it so they never trigger a read.
     private var _lastObservedHelperStatus: SMAppService.Status?
     private var _cachedHelperStatusTime: TimeInterval = 0
 
-    /// Longest a cached status is trusted. Registration changes made in
-    /// System Settings send the app no notification, and returning to the
-    /// app does not always activate it (a menu bar click, for example), so
-    /// the cache also expires on its own.
     private let helperStatusCacheLifetime: TimeInterval = 2
 
-    /// Completion of the in-flight registration poll (main-thread confined).
-    /// Held so a superseding poll can still deliver `false` to the previous
-    /// caller — dropping it silently would wedge `isRegisteringHelper`.
     private var pendingRegistrationCompletion: (@Sendable (Bool) -> Void)?
 
     private init() {
@@ -375,8 +249,6 @@ class PingWardenMonitor: @unchecked Sendable {
         log.info("  XPC service name: \(self.xpcServiceName)")
         log.info("  Helper plist: \(self.helperPlistName)")
 
-        // Approving or removing the helper in System Settings happens while
-        // Ping Warden is in the background; coming back re-reads it.
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -385,23 +257,15 @@ class PingWardenMonitor: @unchecked Sendable {
             self?.invalidateHelperStatus()
         }
 
-        // If helper is already registered, connect to it
         if status == .enabled {
             log.info("  Helper already enabled, connecting XPC...")
             connectXPC()
 
-            // Check if we should restore monitoring state. The persisted
-            // intent alone is not enough: the license gate must still
-            // hold, or an expired transition (or a hand-written
-            // preference) would put AWDL down at every launch.
             if PingWardenPreferences.shared.isMonitoringEnabled {
                 if !LicenseManager.launchGateAllowsProtection {
                     log.info("  Monitoring restore blocked: no valid license entitlement at launch")
                 } else if let pausedUntil = PingWardenPreferences.shared.protectionPauseUntil,
                    pausedUntil > Date() {
-                    // A persisted pause outranks the stored protection intent
-                    // until it expires; the coordinator's pause timer resumes
-                    // blocking when it fires.
                     log.info("  Monitoring restore deferred: paused until \(pausedUntil)")
                 } else {
                     log.info("  Restoring monitoring state from preferences")
@@ -415,13 +279,10 @@ class PingWardenMonitor: @unchecked Sendable {
 
     // MARK: - Public API
 
-    /// Check if helper is registered with SMAppService. Served from a
-    /// short-lived cache; see `_cachedHelperStatus`.
     var isHelperRegistered: Bool {
         registrationStatus == .enabled
     }
 
-    /// Current registration status, served from a short-lived cache.
     var registrationStatus: SMAppService.Status {
         let now = ProcessInfo.processInfo.systemUptime
         stateLock.lock()
@@ -434,8 +295,6 @@ class PingWardenMonitor: @unchecked Sendable {
         return refreshHelperStatus()
     }
 
-    /// Read the registration status from the system and cache it. Call
-    /// after anything that may have changed the registration.
     @discardableResult
     func refreshHelperStatus() -> SMAppService.Status {
         // Never hold stateLock across the system call.
@@ -449,9 +308,6 @@ class PingWardenMonitor: @unchecked Sendable {
         return status
     }
 
-    /// Whether the helper is registered right now, from a live read. Used
-    /// by decisions that register, repair, or command the helper, which
-    /// must not act on a stale value.
     private var helperIsEnabledNow: Bool {
         refreshHelperStatus() == .enabled
     }
@@ -462,7 +318,6 @@ class PingWardenMonitor: @unchecked Sendable {
         stateLock.unlock()
     }
 
-    /// Check if monitoring is currently active (thread-safe)
     var isMonitoringActive: Bool {
         stateLock.lock()
         let active = _isMonitoring && _confirmedMonitoring && _xpcConnection != nil
@@ -470,41 +325,30 @@ class PingWardenMonitor: @unchecked Sendable {
         return active
     }
 
-    /// Whether Ping Warden has requested protection, even if XPC is briefly
-    /// reconnecting. UI that distinguishes "reconnecting" from "off" should
-    /// use this alongside `isMonitoringActive`.
     var isMonitoringRequested: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         return _isMonitoring
     }
 
-    /// Whether the latest protection request asks for protection, including
-    /// a first enable whose reply has not arrived. Quit and Off must still
-    /// send a stop in that window, or the late enable leaves AWDL down.
     var isProtectionDesired: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         return _desiredProtectionEnabled
     }
 
-    /// Whether a protection command is waiting on the helper. Main thread.
     var isProtectionCommandInFlight: Bool {
         pendingEnable != nil || pendingStopCount > 0
     }
 
-    /// Whether a repair is rebuilding the helper's registration.
     var isRepairingHelper: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         return _isRepairingHelper
     }
 
-    /// Includes first-time setup and approval, so another repair entry point
-    /// cannot start rebuilding a registration that is still being created.
     var isHelperSetupInProgress: Bool { isRegisteringHelper }
 
-    /// Why the most recent protection command failed; `nil` after success.
     var lastCommandFailure: HelperCommandFailure? {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -517,7 +361,6 @@ class PingWardenMonitor: @unchecked Sendable {
         stateLock.unlock()
     }
 
-    /// A rejection seen by the proxy outranks the timeout it causes.
     private func recordCommandTimeout() {
         stateLock.lock()
         if _lastCommandFailure == nil {
@@ -535,7 +378,6 @@ class PingWardenMonitor: @unchecked Sendable {
         emitTelemetry(.breadcrumb(state))
     }
 
-    /// Deliver a signal, or hold it until a handler is installed.
     private func emitTelemetry(_ signal: HelperTelemetrySignal) {
         let limit = maxPendingTelemetry
         let handler: (@Sendable (HelperTelemetrySignal) -> Void)? = telemetryState.withValue { state in
@@ -546,17 +388,6 @@ class PingWardenMonitor: @unchecked Sendable {
         handler?(signal)
     }
 
-    /// The only way to report a helper problem. The state breadcrumb, when
-    /// there is one, is always emitted first, so the event that follows it
-    /// carries it. The registration state is the last value read from the
-    /// system (or `unknown`), never a fresh read: reporting must not add a
-    /// synchronous SMAppService call to a failure path, and reporting may
-    /// be off.
-    ///
-    /// With `heldForLateReply` (main thread only), a timeout's event waits
-    /// until that operation's late reply or the given deadline (see
-    /// `releaseHeldTimeoutReport`), so it can say whether the helper was
-    /// slow or silent.
     private func recordFailure(
         _ breadcrumb: StateBreadcrumb?,
         problem: HelperProblem,
@@ -587,9 +418,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Record a failed turn-off, unless no registered helper was there to
-    /// fail it (`HelperProblemReport.reportsDisableFailure`). The
-    /// breadcrumb is kept either way. Main thread.
     private func recordDisableFailure(
         _ failure: HelperCommandFailure?,
         heldForLateReply hold: (operationID: UInt64, until: DispatchTime)? = nil
@@ -607,11 +435,6 @@ class PingWardenMonitor: @unchecked Sendable {
         )
     }
 
-    /// Report a declined protection command with the helper's reason (#153, #158).
-    /// Asks the helper's version first, because a helper older than
-    /// `HelperDeclineReason.minimumHelperVersion` was never taught the
-    /// question. The event goes out once, with `unknown` when no reason
-    /// arrives within `declineReasonTimeout`. Main thread.
     private func reportDeclinedProtectionChange(enabling: Bool) {
         dispatchPrecondition(condition: .onQueue(.main))
         let problem: HelperProblem = enabling ? .protectionEnableFailed : .protectionDisableFailed
@@ -657,16 +480,11 @@ class PingWardenMonitor: @unchecked Sendable {
         })
     }
 
-    /// Send a held timeout's event with what its wait observed: the delay
-    /// of the late reply, or `nil` when none came. Main thread.
     private func releaseHeldTimeoutReport(for operationID: UInt64, replyDelay: TimeInterval?) {
         guard let report = heldTimeoutReports.removeValue(forKey: operationID) else { return }
         emitTelemetry(.problem(report.withLateReply(HelperLateReply(replyDelay: replyDelay))))
     }
 
-    /// Hand over every held timeout event now, for a quit that cannot wait
-    /// out the grace. They carry no late-reply value, because the wait did
-    /// not finish. `deliver` runs synchronously on the main thread.
     func flushHeldTelemetry(_ deliver: (HelperTelemetrySignal) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
         let held = heldTimeoutReports.sorted { $0.key < $1.key }.map(\.value)
@@ -697,25 +515,10 @@ class PingWardenMonitor: @unchecked Sendable {
         DispatchQueue.main.async { handler?(message) }
     }
 
-    /// Adopt state that a signed extension already applied directly through
-    /// the helper's authenticated XPC listener. The distributed notification
-    /// that triggers this path is only a display invalidation signal and never
-    /// causes a privileged command.
-    ///
-    /// The adopted value comes from shared defaults, which any process
-    /// running as this user can write, and the notification itself is
-    /// unauthenticated. Neither can move the radio, but a stale or
-    /// hand-written value could leave the menu saying "Protected" over an
-    /// interface that is up. So the adoption is provisional: the helper,
-    /// which alone knows what it is enforcing, is asked to confirm and its
-    /// answer wins when it disagrees.
     func adoptExternallyAppliedMonitoringState(_ active: Bool) {
         stateLock.lock()
         _protectionOperationGeneration &+= 1
         let operationID = _protectionOperationGeneration
-        // Rechecking an already-confirmed state must not interrupt a session.
-        // A new positive hint remains unconfirmed and cannot authorize a
-        // command before the helper's state query completes.
         let remainsConfirmed = active && _isMonitoring && _confirmedMonitoring && _xpcConnection != nil
         _isMonitoring = active
         _confirmedMonitoring = remainsConfirmed
@@ -725,9 +528,6 @@ class PingWardenMonitor: @unchecked Sendable {
         confirmAdoptedStateWithHelper(expectedActive: active, operationID: operationID)
     }
 
-    /// Reconcile a provisionally adopted state against the helper. A
-    /// missing connection or a dropped reply leaves the adopted state
-    /// unconfirmed and cannot authorize a protection command.
     private func confirmAdoptedStateWithHelper(expectedActive: Bool, operationID: UInt64) {
         guard helperIsEnabledNow else { return }
         if xpcConnection == nil {
@@ -739,7 +539,6 @@ class PingWardenMonitor: @unchecked Sendable {
             guard let monitor = self else { return }
             DispatchQueue.main.async {
                 monitor.helperResponded()
-                // The helper allows AWDL up when protection is off.
                 let helperSaysActive = !awdlEnabled
                 guard monitor.isCurrentProtectionOperation(operationID) else { return }
                 if helperSaysActive != expectedActive {
@@ -757,21 +556,15 @@ class PingWardenMonitor: @unchecked Sendable {
         })
     }
 
-    /// Register for monitor state changes. Returns a token that can be removed later.
     @discardableResult
     func addStateObserver(_ observer: @escaping @Sendable () -> Void) -> UUID {
         stateObservers.add(observer)
     }
 
-    /// Remove a previously registered state observer.
     func removeStateObserver(_ token: UUID) {
         stateObservers.remove(token)
     }
 
-    /// Validate that the helper binary and plist exist in the app bundle.
-    /// Returns `nil` on success or a `ValidationFailure` describing the first
-    /// missing/invalid piece. Logging is handled here so the underlying
-    /// validator stays pure-Foundation and testable.
     private func validateHelperBundle() -> HelperBundleValidator.ValidationFailure? {
         let failure = HelperBundleValidator.validate(
             appBundlePath: Bundle.main.bundlePath,
@@ -785,20 +578,13 @@ class PingWardenMonitor: @unchecked Sendable {
         return failure
     }
 
-    /// Register helper with SMAppService
-    /// This triggers a one-time system approval prompt (not a password dialog)
-    /// Pass `presentsErrors: false` when the caller shows the failure itself,
-    /// through `lastSetupFailureMessage`, so it never stacks a second alert.
     func registerHelper(
         presentsErrors: Bool = true,
         completion: (@Sendable (Bool) -> Void)? = nil
     ) {
-        // Setup steps log at notice level so a customer's `log show` export
-        // keeps them; info-level messages are held in memory only.
         log.notice("registerHelper() called")
         recordBreadcrumb(.setupStarted)
 
-        // Validate helper bundle before attempting registration
         if let failure = validateHelperBundle() {
             recordFailure(.setupFailed, problem: .helperBundleInvalid)
             reportSetupFailureOnMain(
@@ -826,8 +612,6 @@ class PingWardenMonitor: @unchecked Sendable {
             return
 
         case .requiresApproval:
-            // An earlier registration is waiting. macOS shows no new
-            // notification for it, so Login Items is the approval surface.
             log.notice("Helper requires approval - opening System Settings")
             recordBreadcrumb(.setupAwaitingApproval)
             SMAppService.openSystemSettingsLoginItems()
@@ -841,9 +625,6 @@ class PingWardenMonitor: @unchecked Sendable {
                 try helperService.register()
                 let submittedStatus = refreshHelperStatus()
                 log.notice("Registration request submitted (status: \(self.statusDescription(submittedStatus), privacy: .public))")
-                // macOS shows its own approval notification for a fresh
-                // registration. Login Items opens only if approval is still
-                // pending after the handoff delay.
                 startPollingForRegistration(
                     presentsErrors: presentsErrors,
                     opensLoginItemsIfPending: true,
@@ -855,13 +636,6 @@ class PingWardenMonitor: @unchecked Sendable {
                 log.error("Registration failed: \(error.localizedDescription, privacy: .public) (domain: \(error.domain, privacy: .public), code: \(error.code), status: \(self.statusDescription(failureStatus), privacy: .public))")
                 signposter.endInterval("RegisterHelper", state)
 
-                // Registration can finish between the initial status check and
-                // register(). Treat its fresh status like the entry branches.
-                // A daemon that still needs an administrator's approval throws
-                // Operation not permitted while macOS shows its notification,
-                // and on some systems the status has not yet moved to Requires
-                // Approval when this runs. Only that specific error waits;
-                // other domains and codes remain failures.
                 if failureStatus == .enabled {
                     log.notice("Helper is enabled after the registration request")
                     recordBreadcrumb(.setupSucceeded)
@@ -895,23 +669,12 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Whether `register()` failed because the daemon still needs an
-    /// administrator's approval. Apple's ServiceManagement reports this as
-    /// Operation not permitted (code 1) while its approval notification is
-    /// showing. Every other error is a real registration failure.
     static func isPendingApprovalError(_ error: NSError) -> Bool {
-        // The SMAppServiceErrorDomain constant requires macOS 15; its value
-        // is used directly so macOS 13 and 14 match too.
+        // The SMAppServiceErrorDomain constant requires macOS 15; its value is used directly so macOS 13 and 14 match too.
         (error.domain == "SMAppServiceErrorDomain" || error.domain == NSPOSIXErrorDomain)
             && error.code == Int(EPERM)
     }
 
-    /// Ask the helper for its version, retrying a few times so a daemon that
-    /// launchd is still spawning gets a chance. `activate()` succeeding
-    /// locally proves nothing, and an enabled registration can outlive the
-    /// launchd job behind it, so only a reply counts. The probe reuses the
-    /// current connection: replacing it would drop a protection command
-    /// already in flight on it. Completes on the main queue.
     func confirmHelperResponds(
         attempts: Int = 3,
         completion: @escaping @Sendable (Bool) -> Void
@@ -945,16 +708,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Repair a helper that should be working: `probeHelper`'s check, then
-    /// `reregisterHelper`'s rebuild when the helper does not answer, as one
-    /// operation. A registration that answers is left alone. Success is
-    /// reported only after the helper actually answers. Runs only from an
-    /// explicit user action, never automatically. Completes on the main
-    /// queue.
-    ///
-    /// Only one repair runs at a time. A second request joins the first and
-    /// receives its result; starting another would unregister the helper the
-    /// first one just rebuilt.
     func repairHelperRegistration(
         presentsErrors: Bool = true,
         completion: @escaping @Sendable (Bool) -> Void
@@ -976,14 +729,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Repair's first step on its own: ask whether the helper answers,
-    /// without unregistering or registering anything, so nothing macOS
-    /// announces happens before the person has been told why. Drops while
-    /// it runs are held back exactly as during a repair. A responding
-    /// helper counts as repaired. Completes on the main queue.
-    ///
-    /// A probe started while a repair or rebuild runs joins it, and reports
-    /// `.responding` or `.silent` from that operation's result.
     func probeHelper(completion: @escaping @Sendable (HelperProbeOutcome) -> Void) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
@@ -1001,9 +746,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
         guard beginRepair(joining: { _ in }) else { return }
         runHelperProbe { [weak self] outcome in
-            // A helper that doesn't answer here is Repair's next step, not
-            // its failure: the person is asked to approve a rebuild, and
-            // that step reports its own outcome (PING-WARDEN-M).
             self?.finishRepair(
                 outcome == .responding,
                 sendsProblem: false,
@@ -1013,14 +755,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Repair's second step: register the helper again. A registration
-    /// that is enabled but silent is rebuilt (unregister, then register),
-    /// which recreates the launchd job that Background Task Management still
-    /// claims exists; any other registration is registered. If macOS
-    /// requires approval, registration opens System Settings on its usual
-    /// schedule. Success is reported only after the helper answers. Runs
-    /// only from an explicit user action. Completes on the main queue, and
-    /// joins a repair already in flight.
     func reregisterHelper(
         presentsErrors: Bool = true,
         completion: @escaping @Sendable (Bool) -> Void
@@ -1035,8 +769,6 @@ class PingWardenMonitor: @unchecked Sendable {
         runReregistration(presentsErrors: presentsErrors)
     }
 
-    /// Record a repair caller. Returns true when this call starts the
-    /// operation, false when it joined one in flight. Main-thread only.
     private func beginRepair(joining completion: @escaping @Sendable (Bool) -> Void) -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
         repairCompletions.append(completion)
@@ -1054,9 +786,6 @@ class PingWardenMonitor: @unchecked Sendable {
         return true
     }
 
-    /// Whether the helper answers, from a live registration read and up to
-    /// three version requests. Changes no registration. Main-thread only;
-    /// completes on the main queue.
     private func runHelperProbe(completion: @escaping @Sendable (HelperProbeOutcome) -> Void) {
         guard helperIsEnabledNow else {
             completion(.notEnabled)
@@ -1069,9 +798,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Register again, rebuilding an enabled but silent registration
-    /// first, then wait for the helper's reply. Ends the repair started by
-    /// `beginRepair`. Main-thread only.
     private func runReregistration(presentsErrors: Bool) {
         let finish: @Sendable (Bool) -> Void = { [weak self] repaired in
             let monitor = self
@@ -1079,9 +805,6 @@ class PingWardenMonitor: @unchecked Sendable {
                 monitor?.finishRepair(repaired)
             }
         }
-        // A registration that fails has already sent its own problem
-        // (approval timed out, registration failed or incomplete), so the
-        // repair adds only its breadcrumb (PING-WARDEN-G, -H).
         let finishAfterReportedFailure: @Sendable () -> Void = { [weak self] in
             let monitor = self
             DispatchQueue.main.async {
@@ -1112,7 +835,6 @@ class PingWardenMonitor: @unchecked Sendable {
             return
         }
 
-        // Never tear down a registration that cannot be rebuilt.
         if let failure = validateHelperBundle() {
             reportSetupFailure(
                 failure.userMessage,
@@ -1130,19 +852,12 @@ class PingWardenMonitor: @unchecked Sendable {
                 self.refreshHelperStatus()
                 log.notice("Stale helper registration removed")
             } catch {
-                // Continue: registering over a stale record can still
-                // recreate the job, and the final reply check decides.
                 log.error("Helper unregister during repair failed: \(error.localizedDescription)")
             }
             registerThenConfirm()
         }
     }
 
-    /// Deliver the repair's result to every caller and settle any reconnect
-    /// the repair held back. `sendsProblem: false` records only
-    /// `unrepairedBreadcrumb` when the repair doesn't end repaired: a step
-    /// inside it already sent the problem, or the probe found the next
-    /// step rather than a failure. Main-thread only.
     private func finishRepair(
         _ repaired: Bool,
         sendsProblem: Bool = true,
@@ -1157,7 +872,6 @@ class PingWardenMonitor: @unchecked Sendable {
         let reconnectWasDeferred = _reconnectDeferredForRepair
         _reconnectDeferredForRepair = false
         if repaired {
-            // The drops the repair caused were deliberate, not failures.
             _xpcRetryCount = 0
         }
         let stillRequested = _isMonitoring
@@ -1175,11 +889,8 @@ class PingWardenMonitor: @unchecked Sendable {
 
         if reconnectWasDeferred, stillRequested, !hasConnection {
             if repaired {
-                // Validation reasserts the current request once it answers.
                 connectXPC()
             } else {
-                // The repair reports its own failure, so giving up here
-                // adds no second message.
                 log.error("Helper repair failed while protection was requested; giving up the reconnect")
                 stateLock.lock()
                 _isMonitoring = false
@@ -1193,8 +904,6 @@ class PingWardenMonitor: @unchecked Sendable {
         completions.forEach { $0(repaired) }
     }
 
-    /// Whether awdl0 reads up right now, from its interface flags and without
-    /// the helper. `nil` when the flags cannot be read.
     func awdlInterfaceIsUp() async -> Bool? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1207,7 +916,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Start monitoring - sends command to helper via XPC
     func startMonitoring(
         persistUserPreference: Bool = true,
         completion: (@Sendable (Bool) -> Void)? = nil
@@ -1218,10 +926,6 @@ class PingWardenMonitor: @unchecked Sendable {
             }
             return
         }
-        // Join an enable that is still current rather than superseding it.
-        // Launch reaches this from the init restore and the launch reconcile;
-        // separate commands would stale each other's replies and leave the
-        // earlier caller reporting failure while protection turns on.
         if let pendingEnable, isCurrentProtectionOperation(pendingEnable.operationID) {
             log.info("Joining the enable-protection command already in flight")
             pendingEnable.join(persistUserPreference: persistUserPreference, completion: completion)
@@ -1250,10 +954,8 @@ class PingWardenMonitor: @unchecked Sendable {
         log.info("│ startMonitoring() called                            │")
         log.info("└─────────────────────────────────────────────────────┘")
 
-        // Check if helper is registered
         guard helperIsEnabledNow else {
             log.info("Helper not registered - starting registration flow")
-            // Prevent recursive registration
             guard !isRegisteringHelper, !isRepairingHelper else {
                 log.debug("Already registering helper, skipping")
                 abandonEnable(operationID)
@@ -1261,7 +963,6 @@ class PingWardenMonitor: @unchecked Sendable {
                 return
             }
 
-            // Prevent infinite retry loops
             stateLock.lock()
             _registrationAttempts += 1
             let attempts = _registrationAttempts
@@ -1276,7 +977,6 @@ class PingWardenMonitor: @unchecked Sendable {
             }
 
             isRegisteringHelper = true
-            // The protection caller reports this failure in its own surface.
             registerHelper(presentsErrors: false) { [weak self] success in
                 guard let self else { return }
                 self.isRegisteringHelper = false
@@ -1285,7 +985,6 @@ class PingWardenMonitor: @unchecked Sendable {
                     return
                 }
                 if success && self.helperIsEnabledNow {
-                    // Reset attempts on success
                     self.stateLock.lock()
                     self._registrationAttempts = 0
                     self.stateLock.unlock()
@@ -1302,8 +1001,6 @@ class PingWardenMonitor: @unchecked Sendable {
             return
         }
 
-        // Ensure XPC connection; connectXPC() resets the retry counter
-        // internally once the helper answers a validation ping.
         if xpcConnection == nil {
             connectXPC()
         }
@@ -1322,11 +1019,8 @@ class PingWardenMonitor: @unchecked Sendable {
                 return true
             }
         }
-        // Fixed from the send, so a main thread that runs the timeout late
-        // cannot stretch the wait for a late reply.
+        // Fixed from the send, so a late main thread cannot stretch the wait.
         let lateReplyWaitEnds = DispatchTime.now() + enableCommandTimeout + lateReplyGrace
-        // A timeout and an XPC error on this command both mean the helper
-        // never confirmed it.
         let failUnanswered: @Sendable () -> Void = { [weak self] in
             guard claimCompletion() else { return }
             guard let self else {
@@ -1337,9 +1031,6 @@ class PingWardenMonitor: @unchecked Sendable {
                 self.pendingEnable = nil
             }
             guard self.isCurrentProtectionOperation(operationID) else {
-                // A dropped connection ends the command without superseding
-                // it. An invalid connection fails its validation request
-                // first, and that teardown must not hide this failure.
                 if self.wasEndedByConnectionDrop(operationID) {
                     log.error("The helper connection failed before it confirmed enabling Ping Protection")
                     self.recordCommandTimeout()
@@ -1358,9 +1049,7 @@ class PingWardenMonitor: @unchecked Sendable {
                 failure: failure,
                 heldForLateReply: (operationID, lateReplyWaitEnds)
             )
-            // XPC preserves message order. Queueing a compensating enable-AWDL
-            // command keeps a timed-out transient request from leaving AWDL
-            // blocked without a session or visible owner.
+            // XPC preserves message order.
             self.stopMonitoring(persistUserPreference: false, compensating: true, completion: nil)
             self.recordCommandFailure(failure)
             PingWardenPreferences.shared.effectiveMonitoringEnabled = false
@@ -1368,7 +1057,6 @@ class PingWardenMonitor: @unchecked Sendable {
             request.finish(false)
         }
 
-        // Send command to disable AWDL
         guard let proxy = getHelperProxy(onError: { [weak self] error in
             self?.recordCommandFailure(.rejected(code: (error as NSError).code))
             DispatchQueue.main.async { failUnanswered() }
@@ -1393,17 +1081,12 @@ class PingWardenMonitor: @unchecked Sendable {
 
         let sentAt = ProcessInfo.processInfo.systemUptime
         proxy.setAWDLEnabled(false, reply: { [weak self] success in
-            // Timed here, before the main-queue hop, so a busy main thread
-            // does not stretch the measured delay.
+            // Timed here, before the main-queue hop.
             let replyDelay = ProcessInfo.processInfo.systemUptime - sentAt
             guard let monitor = self else { return }
             DispatchQueue.main.async {
-                // Even a reply that arrives after the deadline proves the
-                // helper answers.
                 monitor.helperResponded()
                 guard claimCompletion() else {
-                    // The deadline already failed this command. Its held
-                    // event now says how late the helper answered.
                     monitor.releaseHeldTimeoutReport(for: operationID, replyDelay: replyDelay)
                     return
                 }
@@ -1441,8 +1124,6 @@ class PingWardenMonitor: @unchecked Sendable {
         })
     }
 
-    /// A first enable that failed leaves nothing pending, so quit and Off
-    /// need not treat it as protection that might still land.
     private func abandonEnable(_ operationID: UInt64) {
         stateLock.lock()
         if operationID == _protectionOperationGeneration, !_isMonitoring {
@@ -1451,7 +1132,6 @@ class PingWardenMonitor: @unchecked Sendable {
         stateLock.unlock()
     }
 
-    /// Stop monitoring - sends command to helper via XPC
     func stopMonitoring(
         persistUserPreference: Bool = true,
         completion: (@Sendable (Bool) -> Void)? = nil
@@ -1463,9 +1143,6 @@ class PingWardenMonitor: @unchecked Sendable {
         )
     }
 
-    /// `compensating` marks the stop an unanswered enable queues behind
-    /// itself. It is housekeeping, not a command anyone waits on, so it must
-    /// not keep the menu saying "Turning On" after that enable has failed.
     private func stopMonitoring(
         persistUserPreference: Bool,
         compensating: Bool,
@@ -1506,7 +1183,6 @@ class PingWardenMonitor: @unchecked Sendable {
             }
             return claimed
         }
-        // Fixed from the send, as for an enable.
         let lateReplyWaitEnds = DispatchTime.now() + disableCommandTimeout + lateReplyGrace
         let failUnanswered: @Sendable () -> Void = { [weak self] in
             guard claimCompletion() else { return }
@@ -1515,9 +1191,6 @@ class PingWardenMonitor: @unchecked Sendable {
                 return
             }
             guard self.isCurrentProtectionOperation(operationID) else {
-                // Validation can tear down an invalid connection before this
-                // command's error callback runs. Keep its failure visible,
-                // unless a newer command superseded it or it was cleanup.
                 if !compensating, self.wasEndedByConnectionDrop(operationID) {
                     self.recordCommandTimeout()
                     self.recordDisableFailure(self.lastCommandFailure)
@@ -1570,8 +1243,6 @@ class PingWardenMonitor: @unchecked Sendable {
             guard let monitor = self else { return }
             DispatchQueue.main.async {
                 monitor.helperResponded()
-                // A timed-out stop's held event now says how late the
-                // helper answered. Nothing is held otherwise.
                 monitor.releaseHeldTimeoutReport(for: operationID, replyDelay: replyDelay)
                 guard monitor.isCurrentProtectionOperation(operationID) else {
                     log.info("Ignoring stale disable-protection reply")
@@ -1581,12 +1252,6 @@ class PingWardenMonitor: @unchecked Sendable {
                     }
                     return
                 }
-                // Unlike the enable path, apply the state change even when a
-                // timeout already claimed completion. The stop command is the
-                // last message in flight, so a late success is the truth about
-                // the radio; discarding it left _isMonitoring stuck true while
-                // AirDrop was already restored. Completion is still reported
-                // at most once.
                 let reportCompletion = claimCompletion()
                 if success {
                     monitor.recordCommandFailure(nil)
@@ -1631,26 +1296,20 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Perform a health check on the helper.
-    /// Must be called from a background thread — uses synchronous semaphore waits.
+    // Call from a background thread: uses synchronous semaphore waits.
     func performHealthCheck() -> (isHealthy: Bool, message: String) {
         assert(!Thread.isMainThread, "performHealthCheck must not be called on the main thread")
         log.info("Performing health check...")
 
-        // Check 1: Is helper registered?
         guard helperIsEnabledNow else {
             log.info("Health check: Helper not registered")
             return (false, "The helper is not set up.")
         }
 
-        // Check 2: Can we connect via XPC?
         if xpcConnection == nil {
             connectXPC()
         }
 
-        // Check 3: Query helper status with proper timeout handling. An XPC
-        // error signals at once, so a failed connection is reported
-        // without waiting out the timeout.
         let helperStatus = LockedValue("Unknown")
         let helperVersion = LockedValue("Unknown")
         let rejection = LockedValue<HelperCommandFailure?>(nil)
@@ -1677,7 +1336,6 @@ class PingWardenMonitor: @unchecked Sendable {
             statusAnswered = true
         }
 
-        // A failed connection is gone; asking it again would only wait.
         if rejection.withValue({ $0 }) == nil, let versionProxy = getHelperProxy(onError: { error in
             rejection.withValue { $0 = .rejected(code: (error as NSError).code) }
             versionSemaphore.signal()
@@ -1701,7 +1359,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
         helperResponded()
 
-        // Check 4: Check actual AWDL interface status
         let awdlStatus = getAWDLInterfaceStatus()
         log.debug("AWDL interface status: \(awdlStatus)")
 
@@ -1720,11 +1377,8 @@ class PingWardenMonitor: @unchecked Sendable {
         return (true, message)
     }
     
-    /// Get the AWDL intervention count from the helper
-    /// Returns attempts to turn off AWDL, including failed writes.
     func getInterventionCount(completion: @escaping @Sendable (Int?) -> Void) {
-        // A failed connection never delivers the reply, so the XPC error
-        // handler must complete the request too. Whichever arrives first wins.
+        // A failed connection never delivers the reply, so the XPC error handler must complete the request too.
         let finished = LockedValue(false)
         let finish: @Sendable (Int?) -> Void = { count in
             let first = finished.withValue { done -> Bool in
@@ -1736,8 +1390,6 @@ class PingWardenMonitor: @unchecked Sendable {
                 completion(count)
             }
         }
-        // Polled every few seconds, so a missing connection is routine here
-        // and is logged at debug level rather than as a warning per poll.
         guard let proxy = getHelperProxy(logsMissingConnection: false, onError: { _ in finish(nil) }) else {
             log.debug("Cannot get intervention count: No helper proxy")
             completion(nil)
@@ -1749,15 +1401,12 @@ class PingWardenMonitor: @unchecked Sendable {
         })
     }
 
-    /// Current awdl0 interface flags/status for diagnostics.
     func currentAWDLInterfaceStatus() -> String {
         getAWDLInterfaceStatus()
     }
     
-    /// Reset the intervention counter in the helper
     func resetInterventionCount(completion: @escaping @Sendable (Bool) -> Void = { _ in }) {
-        // A failed connection never delivers the reply, so the XPC error
-        // handler must complete the request too. Whichever arrives first wins.
+        // A failed connection never delivers the reply, so the XPC error handler must complete the request too.
         let finished = LockedValue(false)
         let finish: @Sendable (Bool) -> Void = { success in
             let first = finished.withValue { done -> Bool in
@@ -1799,8 +1448,6 @@ class PingWardenMonitor: @unchecked Sendable {
         return operationID == _protectionOperationGeneration
     }
 
-    /// Whether `operationID` stopped being current only because its
-    /// connection dropped, with no newer protection command since.
     private func wasEndedByConnectionDrop(_ operationID: UInt64) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -1808,10 +1455,6 @@ class PingWardenMonitor: @unchecked Sendable {
         return drop.ended == operationID && drop.next == _protectionOperationGeneration
     }
 
-    /// Atomically increment the XPC retry counter and return the new value.
-    /// Using a single locked read-modify-write avoids the race window that a
-    /// `xpcRetryCount += 1` through the property accessor would open between
-    /// the read and the write.
     @discardableResult
     private func incrementXPCRetryCount() -> Int {
         stateLock.lock()
@@ -1820,13 +1463,10 @@ class PingWardenMonitor: @unchecked Sendable {
         return _xpcRetryCount
     }
 
-    /// Connect to helper via XPC. `onValidated` receives, on the main queue,
-    /// whether the helper answered the connection's validation request.
     private func connectXPC(onValidated: (@Sendable (Bool) -> Void)? = nil) {
         log.debug("Connecting to XPC service: \(self.xpcServiceName)")
 
-        // Use .privileged for daemon registered via SMAppService
-        // This is required because the daemon runs as root
+        // The daemon runs as root, so .privileged is required.
         let connection = NSXPCConnection(machServiceName: xpcServiceName, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: PingWardenHelperProtocol.self)
         let connectionID = ObjectIdentifier(connection)
@@ -1859,25 +1499,13 @@ class PingWardenMonitor: @unchecked Sendable {
 
         log.info("XPC connection activated")
 
-        // Validate connection asynchronously to avoid blocking UI paths.
-        // The retry counter is reset only here, once the helper has actually
-        // answered — activate() succeeding locally proves nothing about the
-        // daemon. Resetting after activate() would let a dead helper produce
-        // an infinite reconnect loop that never trips the max-retry cap.
         validateXPCConnection { [weak self] isValid in
             let monitor = self
             DispatchQueue.main.async {
-                // Any reply proves the daemon answers, even one arriving on a
-                // connection that has since been replaced.
                 defer { onValidated?(isValid) }
                 guard let monitor,
                       monitor.xpcConnection.map(ObjectIdentifier.init) == connectionID else { return }
                 guard isValid else {
-                    // A replacement that never answers would otherwise hold
-                    // a protection request open forever: no invalidation
-                    // arrives, so the bounded retry never runs and a session
-                    // waits on it indefinitely. Count it as a dropped
-                    // connection so the retry cap still applies.
                     if monitor.isMonitoringRequested {
                         log.warning("Helper did not answer on a connection that carries a protection request")
                         monitor.handleXPCInvalidation(for: connectionID)
@@ -1890,9 +1518,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Validate XPC connection is actually working. An XPC error on the
-    /// request completes at once instead of waiting out the timeout, so a
-    /// failed connection is reported without a delay.
     private func validateXPCConnection(completion: (@Sendable (Bool) -> Void)? = nil) {
         let didComplete = LockedValue(false)
 
@@ -1940,7 +1565,6 @@ class PingWardenMonitor: @unchecked Sendable {
         })
     }
 
-    /// Why the most recent connection check failed; `nil` after it answered.
     var lastConnectionFailure: HelperCommandFailure? {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -1954,8 +1578,7 @@ class PingWardenMonitor: @unchecked Sendable {
     }
 
     private func reassertMonitoringStateIfNeeded() {
-        // Runs on the same main queue as start/stop so a pending Off command
-        // cannot be followed by a reconnect's stale enable command.
+        // Runs on the same main queue as start/stop.
         dispatchPrecondition(condition: .onQueue(.main))
         guard !defersProtectionReassertion else { return }
         let (shouldReassert, operationID) = withProtectionOperationState()
@@ -1973,8 +1596,6 @@ class PingWardenMonitor: @unchecked Sendable {
             guard let monitor = self else { return }
             DispatchQueue.main.async {
                 monitor.helperResponded()
-                // A stopMonitoring() may have raced the reassert; don't
-                // stamp "protection on" state over the user's fresh stop.
                 guard monitor.isCurrentProtectionOperation(operationID), monitor.isMonitoring else {
                     log.info("Skipping reassert completion: monitoring was stopped meanwhile")
                     return
@@ -1987,9 +1608,6 @@ class PingWardenMonitor: @unchecked Sendable {
                     PingWardenPreferences.shared.lastKnownState = "down"
                     monitor.notifyStateChange()
                 } else {
-                    // The helper answered and refused, so no retry will
-                    // change the outcome. Give the request up rather than
-                    // leave it reconnecting forever with a session waiting.
                     log.error("Failed to reassert AWDL blocking state after reconnect")
                     monitor.recordFailure(nil, problem: .protectionReassertFailed, failure: .declined)
                     monitor.stateLock.lock()
@@ -2012,25 +1630,13 @@ class PingWardenMonitor: @unchecked Sendable {
         return (_isMonitoring && _desiredProtectionEnabled, _protectionOperationGeneration)
     }
 
-    /// Handle XPC interruption (temporary disconnect)
     private func handleXPCInterruption(for connectionID: ObjectIdentifier) {
-        // A restarted helper has lost its protection intent. Rebuild and
-        // validate the connection so the normal bounded recovery path reapplies
-        // the current request, even when there was no failed in-flight call.
         handleXPCInvalidation(for: connectionID)
     }
 
-    /// Handle XPC invalidation (permanent disconnect)
     private func handleXPCInvalidation(for invalidatedConnectionID: ObjectIdentifier? = nil) {
-        // Prevent re-entrant handling
         stateLock.lock()
-        // Idempotency: a single helper drop fires BOTH the connection's
-        // invalidationHandler and any in-flight remoteObjectProxyWithErrorHandler.
-        // Each arrives as its own main-queue block, so `_isHandlingInvalidation`
-        // (reset via defer before the second block runs) cannot dedupe across
-        // them. If the connection was already torn down by the first handler,
-        // the second must not run again and burn a second XPC retry slot —
-        // which would surface "Lost connection" after 2 drops instead of 3.
+        // A single helper drop fires both the invalidationHandler and any in-flight proxy error handler.
         if invalidatedConnectionID != nil, _xpcConnection == nil {
             stateLock.unlock()
             log.debug("Ignoring duplicate XPC invalidation; connection already torn down")
@@ -2053,7 +1659,6 @@ class PingWardenMonitor: @unchecked Sendable {
         let abandonedConnection = _xpcConnection
         _xpcConnection = nil
         _confirmedMonitoring = false
-        // Replies from the interrupted connection cannot confirm new state.
         let endedOperationID = _protectionOperationGeneration
         _protectionOperationGeneration &+= 1
         let reconnectOperationID = _protectionOperationGeneration
@@ -2061,12 +1666,7 @@ class PingWardenMonitor: @unchecked Sendable {
         let wasMonitoring = _isMonitoring
         stateLock.unlock()
 
-        // When this path is reached from a proxy error handler (not the
-        // connection's own invalidationHandler), the connection object is
-        // still live in the XPC runtime. Invalidate it explicitly or it —
-        // and its mach resources and handler blocks — leak for the app's
-        // lifetime. invalidate() is an idempotent no-op on an
-        // already-invalidated connection.
+        // Reached from a proxy error handler, the connection is still live and leaks unless invalidated.
         abandonedConnection?.invalidate()
 
         if wasMonitoring {
@@ -2081,14 +1681,7 @@ class PingWardenMonitor: @unchecked Sendable {
             stateLock.unlock()
         }
 
-        // If we were monitoring, try to reconnect with exponential backoff.
-        // Snapshot the new retry count from a single atomic increment and use
-        // the local for every read below, so we never see a torn value.
         if wasMonitoring, isRepairingHelper {
-            // A repair unregisters the helper on purpose, so drops during it
-            // are expected. Reconnecting mid-repair would race the new
-            // registration, and exhausting would announce a lost connection
-            // the repair is about to fix. The repair settles this when it ends.
             log.info("Deferring XPC reconnect until the helper repair finishes")
             stateLock.lock()
             _reconnectDeferredForRepair = true
@@ -2117,8 +1710,6 @@ class PingWardenMonitor: @unchecked Sendable {
                 stateLock.unlock()
                 PingWardenPreferences.shared.effectiveMonitoringEnabled = false
                 notifyStateChange()
-                // Reconnects run without anyone asking, often mid-game, so
-                // this is published where errors already show, not as an alert.
                 reportAutomatedError(ProtectionFailureCopy.lostHelperConnection)
             }
         } else {
@@ -2127,15 +1718,10 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Get the helper proxy for making XPC calls (thread-safe)
-    /// Uses remoteObjectProxyWithErrorHandler to properly handle XPC errors.
-    /// `onError` runs on the XPC queue before the connection is torn down,
-    /// so a caller waiting on a reply can finish at once instead of timing out.
     private func getHelperProxy(
         logsMissingConnection: Bool = true,
         onError: (@Sendable (Error) -> Void)? = nil
     ) -> PingWardenHelperProtocol? {
-        // Get connection under lock to avoid TOCTOU race
         stateLock.lock()
         let currentConnection = _xpcConnection
         stateLock.unlock()
@@ -2160,14 +1746,6 @@ class PingWardenMonitor: @unchecked Sendable {
 
     // MARK: - Registration Polling
 
-    /// Poll for registration status change with timeout.
-    /// Timer state and the pending completion are main-thread confined:
-    /// callers can reach this from any thread (the singleton's init runs on
-    /// whichever thread first touches `shared`), and a Timer scheduled on a
-    /// background thread's never-spun run loop would simply never fire.
-    /// `opensLoginItemsIfPending` follows a fresh registration: macOS shows
-    /// its own approval notification, so Login Items opens only if approval
-    /// is still pending after `loginItemsHandoffDelay`.
     private func startPollingForRegistration(
         presentsErrors: Bool,
         opensLoginItemsIfPending: Bool = false,
@@ -2192,8 +1770,6 @@ class PingWardenMonitor: @unchecked Sendable {
 
         log.notice("Starting registration polling (timeout: \(self.registrationTimeoutSeconds)s, Login Items handoff: \(opensLoginItemsIfPending, privacy: .public))")
 
-        // A superseded poll must still deliver its completion — callers
-        // (e.g. startMonitoring's isRegisteringHelper flag) wait on it.
         finishRegistrationPolling(success: false, reason: "superseded by a new registration poll")
         pendingRegistrationCompletion = completion
         pendingRegistrationPresentsErrors = presentsErrors
@@ -2206,7 +1782,6 @@ class PingWardenMonitor: @unchecked Sendable {
         registrationRetriesRemaining = retriesRefusedRegistration ? refusedRegistrationRetries : 0
         registrationLastRetryAt = nil
 
-        // Set up timeout timer
         registrationTimeoutTimer = Timer.scheduledTimer(withTimeInterval: registrationTimeoutSeconds, repeats: false) { [weak self] _ in
             guard let self = self else { return }
             log.warning("Registration polling timed out after \(self.registrationTimeoutSeconds)s")
@@ -2219,7 +1794,6 @@ class PingWardenMonitor: @unchecked Sendable {
             self.finishRegistrationPolling(success: false, reason: "timed out")
         }
 
-        // Set up polling timer
         registrationTimer = Timer.scheduledTimer(withTimeInterval: registrationPollInterval, repeats: true) { [weak self] timer in
             guard let self = self else {
                 timer.invalidate()
@@ -2229,7 +1803,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// One registration poll. Main-thread only.
     private func pollRegistrationStatus() {
         dispatchPrecondition(condition: .onQueue(.main))
         let status = refreshHelperStatus()
@@ -2247,8 +1820,6 @@ class PingWardenMonitor: @unchecked Sendable {
             finishRegistrationPolling(success: true, reason: "approved")
 
         case .notRegistered:
-            // Only a Not Registered status that persists means the request
-            // did not complete; a single read can be transient.
             let since = registrationNotRegisteredSince ?? now
             registrationNotRegisteredSince = since
             if registrationRetriesRemaining > 0,
@@ -2284,8 +1855,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Submit the registration again after an Operation not permitted
-    /// refusal left it Not Registered. Main-thread only.
     private func retryRefusedRegistration(now: TimeInterval) {
         registrationRetriesRemaining -= 1
         registrationLastRetryAt = now
@@ -2300,8 +1869,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Tear down the polling timers and deliver the pending completion
-    /// exactly once. Main-thread only.
     private func finishRegistrationPolling(success: Bool, reason: String) {
         dispatchPrecondition(condition: .onQueue(.main))
         registrationTimer?.invalidate()
@@ -2318,11 +1885,8 @@ class PingWardenMonitor: @unchecked Sendable {
     // MARK: - Helper Methods
 
     private func notifyStateChange() {
-        // Observers usually re-read the registration next, and a state change
-        // is the likeliest moment for it to have changed.
         invalidateHelperStatus()
-        // Snapshot under the registry's own lock, then deliver outside it so
-        // observers may freely call back into add/remove during their callback.
+        // Deliver outside the registry's lock so observers may add or remove during their callback.
         let observers = stateObservers.snapshot()
         DispatchQueue.main.async {
             observers.forEach { $0() }
@@ -2330,7 +1894,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Get human-readable status description
     private func statusDescription(_ status: SMAppService.Status) -> String {
         switch status {
         case .notRegistered: return "Not Registered"
@@ -2341,7 +1904,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Get current AWDL interface status via ifconfig
     private func getAWDLInterfaceStatus() -> String {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/sbin/ifconfig")
@@ -2354,10 +1916,7 @@ class PingWardenMonitor: @unchecked Sendable {
 
         do {
             try task.run()
-            // Read until EOF first; the pipe closes when the subprocess exits,
-            // so the read unblocks at the same moment waitUntilExit would. The
-            // reverse order (wait, then read) can deadlock if a subprocess
-            // ever writes enough output to fill the pipe buffer.
+            // Read until EOF before waitUntilExit, or a full pipe buffer deadlocks.
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
             let output = String(data: data, encoding: .utf8) ?? ""
@@ -2372,8 +1931,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Record the failure before the caller's completion runs when already on
-    /// main, so a caller reading `lastSetupFailureMessage` sees it.
     private func reportSetupFailureOnMain(_ message: String, title: String, presentsErrors: Bool) {
         if Thread.isMainThread {
             reportSetupFailure(message, title: title, presentsErrors: presentsErrors)
@@ -2384,8 +1941,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Record a setup or repair failure for callers that show it themselves,
-    /// and raise an alert only when the caller asked for one. Main thread.
     private func reportSetupFailure(_ message: String, title: String, presentsErrors: Bool) {
         lastSetupFailureMessage = message
         if presentsErrors {
@@ -2395,9 +1950,6 @@ class PingWardenMonitor: @unchecked Sendable {
         }
     }
 
-    /// Show error alert. Reserved for setup the person started from a
-    /// surface that cannot show the failure itself; protection commands and
-    /// automated paths report through their callers instead.
     private func showError(_ message: String, title: String) {
         log.error("Showing error: \(message)")
         DispatchQueue.main.async {

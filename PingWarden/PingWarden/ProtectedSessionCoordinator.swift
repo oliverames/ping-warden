@@ -32,13 +32,7 @@ final class ProtectedSessionCoordinator: ObservableObject {
     private var elapsedTimer: Timer?
     private var interventionTimer: Timer?
     private var startOperationID: UUID?
-    /// Set when protection dropped and was restored during this session,
-    /// so the recap says so even though the session kept running.
     private var protectionInterruptedDuringSession = false
-    /// The target this session registered with the shared probe. The
-    /// dashboard registers at a higher priority, so while it is open its
-    /// selection owns the probe stream; samples from any other target are
-    /// not this session's and must not enter its recap.
     private var sessionTarget: (host: String, port: UInt16)?
 
     private init() {
@@ -75,8 +69,6 @@ final class ProtectedSessionCoordinator: ObservableObject {
 
         let startedAt = Date()
         guard let startingInterventionCount = await fetchInterventionCount() else {
-            // A stop during the fetch cancelled this attempt, and a newer start
-            // may already own the phase. Only the current attempt may fail it.
             guard phase == .starting, startOperationID == operationID else { return }
             lastError = "The helper did not return its intervention counter, so the latency session did not start."
             phase = .idle
@@ -137,8 +129,6 @@ final class ProtectedSessionCoordinator: ObservableObject {
         )
     }
 
-    /// Protection dropped mid-session, for example while a restarted helper
-    /// reconnects. The session continues; its recap records the gap.
     func noteProtectionInterrupted() {
         guard accumulator != nil else { return }
         if !protectionInterruptedDuringSession {

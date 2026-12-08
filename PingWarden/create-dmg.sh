@@ -9,10 +9,8 @@
 
 set -euo pipefail
 
-# Resolve paths relative to this script so execution is cwd-independent.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Configuration
 APP_NAME="Ping Warden"
 VERSION="${1:-}"
 if [ -z "$VERSION" ]; then
@@ -27,7 +25,6 @@ DMG_PATH="$SCRIPT_DIR/${DMG_NAME}.dmg"
 SOURCE_APP_PATH="${2:-${BUILD_DIR}/${APP_NAME}.app}"
 DMG_TEMP=""
 
-# Colors
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
@@ -38,14 +35,12 @@ echo "  Creating DMG for ${APP_NAME} v${VERSION}"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 
-# Check if app exists
 if [ ! -d "$SOURCE_APP_PATH" ]; then
     echo "Error: app bundle not found at $SOURCE_APP_PATH"
     echo "Please build the app first using Xcode"
     exit 1
 fi
 
-# Create temp staging directory outside cloud-backed paths to avoid metadata/xattr issues.
 DMG_TEMP="$(mktemp -d /tmp/pingwarden-dmg.XXXXXX)"
 cleanup() {
     if [ -n "$DMG_TEMP" ] && [ -d "$DMG_TEMP" ]; then
@@ -54,20 +49,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Copy app
 echo "Copying app bundle..."
 # Use rsync so disallowed Finder metadata xattrs do not get embedded in the DMG payload.
 rsync -a "$SOURCE_APP_PATH/" "$DMG_TEMP/${APP_NAME}.app/"
 
-# Create a symlink to Applications
 echo "Creating Applications symlink..."
 ln -s /Applications "$DMG_TEMP/Applications"
 
-# Create DMG
 echo "Creating DMG..."
 rm -f "$DMG_PATH"
 
-# Create DMG with nice settings
 hdiutil create -volname "${APP_NAME}" \
     -srcfolder "$DMG_TEMP" \
     -ov \
@@ -75,7 +66,6 @@ hdiutil create -volname "${APP_NAME}" \
     -imagekey zlib-level=9 \
     "$DMG_PATH"
 
-# Calculate DMG size
 DMG_SIZE=$(du -h "$DMG_PATH" | cut -f1)
 
 echo ""

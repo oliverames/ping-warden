@@ -36,8 +36,6 @@ def verify(extraction_csv: Path, repository: Path) -> None:
 
 
 def bundled_library_paths(codeql: Path, distribution: Path, query: Path) -> list[str]:
-    # Resolve only this query's dependencies through the bundle manifest. The
-    # flat qlpacks inventory also includes embedded copies used by other packs.
     resolved = json.loads(subprocess.check_output([
         str(codeql), "resolve", "library-paths",
         "--additional-packs=" + str(distribution),

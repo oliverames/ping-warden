@@ -2,8 +2,6 @@
 //  PingWardenWidget.swift
 //  PingWardenWidget
 //
-//  Control Center widget for toggling AWDL blocking.
-//
 //  Copyright (c) 2025-2026 Oliver Ames. All rights reserved.
 //  Licensed under the MIT License.
 //
@@ -16,18 +14,12 @@ enum PingWardenControlKind {
     static let pingProtection = "PingWardenWidget"
 }
 
-/// Control Widget for managing Ping Protection from Control Center.
-/// Shows the effective runtime state while saving explicit toggle choices.
 @main
 struct PingWardenWidget: ControlWidget {
     static let kind: String = PingWardenControlKind.pingProtection
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: PingProtectionValueProvider()) { isProtected in
-            // Runtime state can differ from the saved preference while a
-            // Latency Session or Game Mode automation is active. Display
-            // the conservatively observed state. The SetValueIntent receives
-            // the user's explicit target and persists it after XPC succeeds.
             ControlWidgetToggle(isOn: isProtected, action: SetPingProtectionIntent()) {
                 Label(
                     "Ping Protection",

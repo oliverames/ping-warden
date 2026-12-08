@@ -1,6 +1,5 @@
 extension PingWardenMonitor {
     static func harnessMonitor() -> PingWardenMonitor {
-        // In-memory fixture state only. Never reads or writes UserDefaults.
         PingWardenPreferences.shared.isMonitoringEnabled = false
         PingWardenPreferences.shared.effectiveMonitoringEnabled = false
         PingWardenPreferences.shared.lastKnownState = "unknown"
@@ -16,8 +15,6 @@ extension PingWardenMonitor {
         FakeHelper.autoReplyVersion = nil
         FakeHelper.lastFailure = (0, 0)
         let monitor = PingWardenMonitor(harness: ())
-        // Registration polling runs in fixture time: 20 ms reads, a 200 ms
-        // Not Registered grace period, and a 300 ms Login Items handoff.
         monitor.registrationPollInterval = 0.02
         monitor.notRegisteredGraceSeconds = 0.2
         monitor.loginItemsHandoffDelay = 0.3
@@ -63,10 +60,6 @@ var failures: [String] = []
 func check(_ condition: @autoclosure () -> Bool, _ message: String) {
     if !condition() { failures.append(message); print("FAIL: " + message) }
 }
-/// Removes the oldest pending helper request, waiting (bounded) for it to
-/// arrive instead of assuming a fixed spin was long enough. A loaded machine
-/// can outrun any fixed delay; a missing request is reported as a failure
-/// and ends the run cleanly rather than trapping on an empty array.
 func take<T>(
     _ helper: FakeHelper,
     _ queue: ReferenceWritableKeyPath<FakeHelper, [T]>,
@@ -93,7 +86,6 @@ func confirmed(_ monitor: PingWardenMonitor) -> NSXPCConnection {
     return connection
 }
 
-// Actual interruption handler and scheduled retry, no in-flight proxy error.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -120,7 +112,6 @@ do {
     check(monitor.harnessConnection === new && monitor.harnessRetries == 0, "late old-connection interruption must preserve replacement")
 }
 
-// A fresh stop/pause while a reconnect is pending must supersede it.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -140,7 +131,6 @@ do {
     check(completions.withValue { $0 } == [true], "stop completion must fire exactly once")
 }
 
-// Old reassert replies cannot confirm a replacement connection.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -155,7 +145,6 @@ do {
     check(!monitor.isMonitoringActive && !PingWardenPreferences.shared.effectiveMonitoringEnabled, "stale success must not reconfirm protection")
 }
 
-// A lost pending stop replies false exactly once after its bounded timeout.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -171,9 +160,6 @@ do {
     check(!monitor.isMonitoringActive, "interrupted stop cannot remain confirmed")
 }
 
-// Repair's policy reconciliation owns reassertion until it finishes. A
-// validated reconnect must preserve the current request without sending an
-// untracked enable while that reconciliation is in progress.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -198,8 +184,6 @@ do {
           "the reassert after Repair deferral must confirm protection only on success")
 }
 
-// Deferral also leaves a confirmed state intact. Once Repair relinquishes
-// ownership, normal reassertion must still run even when protection was active.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -217,7 +201,6 @@ do {
     check(monitor.isMonitoringActive, "a successful confirmed-state reassert must preserve protection")
 }
 
-// A failed latest reassert must clear any earlier confirmation.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -228,7 +211,6 @@ do {
     check(!monitor.isMonitoringActive, "failed reassert must clear prior confirmation")
 }
 
-// A dead replacement helper exhausts exactly three retries and stops.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -258,8 +240,6 @@ do {
     check(NSAlert.messages.count == alerts, "automated reconnect exhaustion must never raise an alert")
 }
 
-// Rechecking a confirmed positive state cannot transiently end a session.
-// A later authoritative negative reply must still clear that confirmation.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -285,7 +265,6 @@ do {
           "authoritative negative reply must clear an earlier confirmation")
 }
 
-// A repeated ON hint cannot authorize reassertion over an in-flight stop.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -297,8 +276,6 @@ do {
           "same-state notification must preserve the pending stop intent")
 }
 
-// Shared defaults may claim protection is active while the helper is off.
-// Neither response ordering may issue a command before authoritative state.
 for versionFirst in [true, false] {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -328,8 +305,6 @@ for versionFirst in [true, false] {
           "helper-off adoption must end with consistent unprotected state")
 }
 
-// A helper that confirms protection still establishes active state in both
-// response orders. Any later reassert is based on authenticated helper state.
 for versionFirst in [true, false] {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -358,8 +333,6 @@ for versionFirst in [true, false] {
     check(monitor.isMonitoringActive, "acknowledged reassert must preserve confirmed protection")
 }
 
-// An interrupted first activation must complete false exactly once, even with
-// a delayed success and its timeout both arriving after the generation changes.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -375,9 +348,6 @@ do {
     check(!monitor.isMonitoringActive, "delayed activation success must not mark interrupted connection protected")
 }
 
-// Repair fixtures. The monitor validates the app bundle before it rebuilds a
-// registration; for this command-line harness Bundle.main is the temporary
-// build directory, so the fixture bundle lives there and nowhere else.
 func setFixtureHelperBundle(installed: Bool) {
     let contents = URL(fileURLWithPath: Bundle.main.bundlePath).appendingPathComponent("Contents")
     let fileManager = FileManager.default
@@ -402,8 +372,6 @@ func spin(until condition: () -> Bool, timeout: Double) {
     while !condition() && Date() < deadline { spin(0.01) }
 }
 
-// Repair leaves an answering helper's registration alone and reports success
-// only once the helper has replied.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -419,8 +387,6 @@ do {
           "an answering helper's registration must never be rebuilt")
 }
 
-// The launch probe asks over the existing connection. Replacing it would drop
-// a protection command in flight and let its timeout turn protection off.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -440,7 +406,6 @@ do {
           "probing must leave confirmed protection and its connection intact")
 }
 
-// A silent helper is not torn down when the bundle could not register it again.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -457,8 +422,6 @@ do {
           "a missing helper bundle tells the user to reinstall")
 }
 
-// A registered but silent helper is unregistered, registered again, and
-// reported repaired only after the rebuilt helper answers.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -477,7 +440,6 @@ do {
     check(results.withValue { $0 } == [true], "the rebuilt helper's reply completes repair exactly once")
 }
 
-// A helper that stays silent after its registration is rebuilt fails repair.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -493,8 +455,6 @@ do {
           "repair rebuilds the registration once, not in a loop")
 }
 
-// Repair's probe on its own: an answering helper is reported as responding
-// and its registration is never touched.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -511,8 +471,6 @@ do {
           "the probe never registers, unregisters, or opens System Settings")
 }
 
-// The probe reports an unapproved helper without registering it, so macOS
-// announces nothing before the person presses Approve Helper.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -525,8 +483,6 @@ do {
           "the probe of an unapproved helper registers nothing and opens nothing")
 }
 
-// A silent helper probes as silent and keeps its registration; rebuilding it
-// waits for the person.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -550,8 +506,6 @@ do {
     check(!monitor.isRepairingHelper, "a failed probe clears its in-progress flag")
 }
 
-// The re-register step rebuilds an enabled but silent registration with the
-// same unregister and register calls as a full repair.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -571,8 +525,6 @@ do {
     check(!monitor.isRepairingHelper, "re-registration clears its in-progress flag")
 }
 
-// Re-registering an unregistered helper registers it without unregistering,
-// and a pending approval opens Login Items only after the handoff delay.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -596,7 +548,6 @@ do {
     check(results.withValue { $0 } == [true], "approval then a reply completes re-registration")
 }
 
-// An earlier pending request opens Login Items at once and reports it.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -609,9 +560,6 @@ do {
           "an earlier request opens Login Items at once without registering again")
 }
 
-// Only Operation not permitted (code 1) in the SMAppService or POSIX domain
-// means a daemon awaits approval. Other domains, codes, and English
-// descriptions are real failures.
 check(PingWardenMonitor.isPendingApprovalError(NSError(domain: "SMAppServiceErrorDomain", code: 1)),
       "SMAppService Operation not permitted means approval is pending")
 check(PingWardenMonitor.isPendingApprovalError(NSError(domain: NSPOSIXErrorDomain, code: 1)),
@@ -621,8 +569,6 @@ check(!PingWardenMonitor.isPendingApprovalError(NSError(domain: "SMAppServiceErr
 check(!PingWardenMonitor.isPendingApprovalError(NSError(domain: "FixtureError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Operation not permitted"])),
       "an English description in another domain is not pending approval")
 
-// Registration failures that are not pending approval complete at once.
-// Every platform boundary is inert.
 for error in [
     NSError(domain: "com.apple.ServiceManagement", code: 10, userInfo: [NSLocalizedDescriptionKey: "Fixture invalid plist"]),
     NSError(domain: "FixtureError", code: 99, userInfo: [NSLocalizedDescriptionKey: "Operation not permitted"])
@@ -645,8 +591,6 @@ for error in [
     check(NSAlert.messages.count == alerts, "a silent registration failure must not show an alert")
 }
 
-// Another request can finish registration after our initial status check.
-// A documented AlreadyRegistered error must honor the fresh enabled status.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -668,8 +612,6 @@ do {
           "already enabled registration must not leave a false setup failure")
 }
 
-// An approval-pending error that never becomes a registration still ends,
-// after the grace period, with the error macOS reported.
 for error in [
     NSError(domain: "SMAppServiceErrorDomain", code: 1, userInfo: [NSLocalizedDescriptionKey: "Fixture not permitted"]),
     NSError(domain: NSPOSIXErrorDomain, code: 1, userInfo: [NSLocalizedDescriptionKey: "Fixture EPERM"])
@@ -694,10 +636,6 @@ for error in [
     check(NSAlert.messages.count == alerts, "a silent registration failure must not show an alert")
 }
 
-// Repair's rebuild: register() right after unregister() is refused with
-// Operation not permitted and the status stays Not Registered while the old
-// record is removed. A later retry registers without new approval. Observed
-// on macOS 27.2 on September 29, 2026 with a signed fixture.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -719,7 +657,6 @@ do {
           "a retried registration neither opens Login Items nor leaves a failure")
 }
 
-// A refusal that persists is retried a bounded number of times.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -736,7 +673,6 @@ do {
     check(SMAppService.registerCalls == 4, "a persistent refusal is retried three times, not in a loop")
 }
 
-// A fresh request that registers but never appears is not retried.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -750,8 +686,6 @@ do {
     check(SMAppService.registerCalls == 1, "only a refused registration is retried")
 }
 
-// Operation not permitted while macOS shows its approval notification, with
-// the status still catching up: wait, then complete once approved.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -772,8 +706,6 @@ do {
     check(monitor.lastSetupFailureMessage == nil, "a completed approval leaves no setup failure")
 }
 
-// A fresh registration awaiting approval leaves the first move to macOS's
-// notification, then opens Login Items once if approval is still pending.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -797,8 +729,6 @@ do {
     check(!monitor.isMonitoringActive, "registration approval alone must not report protection")
 }
 
-// Approval granted from the notification before the handoff delay never
-// opens Login Items, so a second switch toggle cannot revoke it.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -816,8 +746,6 @@ do {
     check(SMAppService.settingsOpenCalls == 0, "approval before the handoff delay never opens Login Items")
 }
 
-// A registration that was already waiting before this request has no new
-// notification, so Login Items opens at once.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -832,15 +760,6 @@ do {
     check(SMAppService.settingsOpenCalls == 1, "the entry handoff is not repeated by polling")
 }
 
-// A brief Not Registered read while approval is processed is not a failure.
-// Each status change waits until a registration poll has read it. Fixed
-// wall-clock windows let a slow runner skip the short Requires Approval read
-// between the two Not Registered windows, which merged them into one long
-// outage and failed the registration. The wider grace period keeps a stalled
-// runner from stretching one brief window past it. Because that wider grace
-// alone would tolerate a monitor that never resets the Not Registered clock,
-// the test also asserts directly that each polled Requires Approval read
-// clears the grace timestamp and each polled Not Registered read starts it.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     monitor.harnessSetNotRegisteredGrace(1.0)
@@ -875,8 +794,6 @@ do {
     check(monitor.lastSetupFailureMessage == nil, "a transient read leaves no setup failure")
 }
 
-// A submitted request that remains unregistered is a failed registration,
-// with useful retry guidance. It is not evidence that the user denied it.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -894,8 +811,6 @@ do {
           "an unregistered service must neither open Settings nor retry automatically")
 }
 
-// A reset request on a failed connection must complete false exactly once;
-// the reply never arrives, so the proxy error handler has to finish it.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose(); FakeHelper.holdsResetReplies = false }
@@ -913,8 +828,6 @@ do {
     check(results.withValue { $0 } == [false], "a late reply must not complete the reset twice")
 }
 
-// A count request on a failed connection must complete nil exactly once,
-// promptly, instead of leaving the caller waiting for a reply that never comes.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose(); FakeHelper.holdsCountReplies = false }
@@ -932,7 +845,6 @@ do {
     check(results.withValue { $0 } == [nil], "a late reply must not complete the count twice")
 }
 
-// A count reply still completes normally with the helper's value.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose(); FakeHelper.holdsCountReplies = false }
@@ -946,7 +858,6 @@ do {
     check(results.withValue { $0 } == [3], "a helper count reply completes once with its value")
 }
 
-// Crash-reporting signals: a declined enable reports enum values only.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -972,8 +883,6 @@ do {
     check(!recorded.contains(.breadcrumb(.protectionEnabled)), "a declined enable never claims protection")
 }
 
-// A declined enable uses the existing version-gated helper diagnostics too
-// (#158). It stays unconfirmed, and older helpers receive no new selector.
 for (version, reason, posixError, asks) in [
     ("4.4.1", HelperDeclineReason.writeFailed, 5, true),
     ("4.4.0", HelperDeclineReason.unknown, 0, false),
@@ -1003,8 +912,6 @@ for (version, reason, posixError, asks) in [
           "a declined enable asks only compatible helpers (\(version))")
 }
 
-// A declined turn-off reports the helper's own reason (#153). A helper
-// older than 4.4.1 is not asked, and the event says the reason is unknown.
 for (version, reason, posixError, asks) in [
     ("4.4.1", HelperDeclineReason.writeFailed, 5, true),
     ("4.4.0", HelperDeclineReason.unknown, 0, false),
@@ -1027,7 +934,6 @@ for (version, reason, posixError, asks) in [
     check(results.withValue { $0 } == [false], "a declined turn-off fails (\(version))")
     check(signals.withValue { $0 }.contains(.breadcrumb(.protectionDisableFailed)),
           "a declined turn-off leaves its breadcrumb (\(version))")
-    // confirmed() connects without a status check, so the state is unknown.
     let expected = HelperProblemReport(
         problem: .protectionDisableFailed,
         helperState: .unknown,
@@ -1039,7 +945,6 @@ for (version, reason, posixError, asks) in [
     check(connection.helper.failureQueries == (asks ? 1 : 0), "only a helper that knows the question is asked (\(version))")
 }
 
-// A confirmed enable and disable leave only state breadcrumbs.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1054,7 +959,6 @@ do {
           "a confirmed disable records request and result breadcrumbs, no problem")
 }
 
-// A registration error reports its domain and code, never its description.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -1088,8 +992,6 @@ do {
           "registration signals carry no error description or unlisted domain")
 }
 
-// Reporting a failure never reads the registration status from the system:
-// it uses the last observed value, so a failure path gains no system call.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1109,7 +1011,6 @@ do {
           "the last observed state is still reported")
 }
 
-// A registration that never completes records setup.failed before its problem.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -1130,9 +1031,6 @@ do {
           "incomplete registration records setup.failed, then its problem: \(recorded)")
 }
 
-// A repair whose registration fails sends only the registration's own
-// problem, not a second repair_failed for the same failure (PING-WARDEN-G,
-// -H). The repair's breadcrumb stays.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessEndRegistration(); monitor.harnessDispose(); setFixtureHelperBundle(installed: false) }
@@ -1155,8 +1053,6 @@ do {
           "the repair still records repair.failed: \(signals.withValue { $0 })")
 }
 
-// Signals raised before the app installs its handler (the shared
-// initializer restores protection first) are held and delivered in order.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1182,9 +1078,6 @@ func problemSignals(_ signals: LockedValue<[HelperTelemetrySignal]>) -> [HelperT
     signals.withValue { $0 }.filter { if case .problem = $0 { return true } else { return false } }
 }
 
-// An invalid connection (no launchd job behind an enabled registration)
-// fails the validation request and the first enable together. The
-// validation's teardown must not hide the enable's failure (#145).
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1203,8 +1096,6 @@ do {
           "an enable ended by an invalid connection reports its XPC error once, without waiting: \(problems)")
 }
 
-// An invalid connection fails validation before the first disable's proxy
-// error arrives. That teardown must not hide its failure (#153).
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1227,9 +1118,6 @@ do {
     check(!monitor.isMonitoringActive, "the dropped connection's late reply cannot confirm protection")
 }
 
-// A turn-off that cannot reach a helper because none is registered (Not
-// Found) sends no problem event: nothing could be holding awdl0 down. The
-// breadcrumb stays (PING-WARDEN-J).
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1250,8 +1138,6 @@ do {
           "a turn-off with no registered helper keeps its breadcrumb")
 }
 
-// A disable superseded by a fresh enable must not become a failure when
-// the old connection drops. Only the current command owns that report.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1268,9 +1154,6 @@ do {
     check(disableProblems.isEmpty, "a superseded disable reports no failure: \(disableProblems)")
 }
 
-// A timed-out enable's event waits for the helper's late reply and says how
-// late it came, so a slow helper start reads differently from a silent
-// helper (#145). The failure breadcrumb still goes out at the deadline.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1293,8 +1176,6 @@ do {
     check(problemSignals(signals).count == 1, "the end of the wait sends nothing more")
 }
 
-// A timed-out disable's event also waits for a late reply (#153). The late
-// success still turns protection off, and the failed stop completes once.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1317,8 +1198,6 @@ do {
     check(problemSignals(signals).count == 1, "the end of the disable wait sends nothing more")
 }
 
-// With no late reply, the held event goes out when the wait ends, and a
-// reply after that adds nothing.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1335,14 +1214,9 @@ do {
     check(problemSignals(signals).count == 1, "a reply after the wait adds no second event")
 }
 
-// The wait ends a fixed time after the command was sent. A main thread that
-// stalls past the whole wait runs the timeout late, and the event must go
-// out at once instead of starting a fresh grace from the late timeout.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
-    // The wait ends 1.2 s after the send. The stall ends at 1.5 s, so a
-    // grace restarted from the late timeout would not end until 2.5 s.
     monitor.harnessCommandTiming(timeout: 0.2, lateReplyGrace: 1.0)
     let signals = LockedValue<[HelperTelemetrySignal]>([])
     monitor.telemetryHandler = { signal in signals.withValue { $0.append(signal) } }
@@ -1355,8 +1229,6 @@ do {
           "a timeout that runs after the wait has ended is reported without a second wait: \(problemSignals(signals))")
 }
 
-// A quit hands over a held event at once, with no late-reply value because
-// the wait did not finish, and the wait ending later sends nothing.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
@@ -1375,8 +1247,6 @@ do {
     check(problemSignals(signals).isEmpty, "a flushed event is not sent again when the wait ends")
 }
 
-// An enable superseded by Off is not a failure, even when its connection
-// fails afterwards.
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }

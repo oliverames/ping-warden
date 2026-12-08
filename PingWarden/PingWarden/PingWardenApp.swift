@@ -2,8 +2,6 @@
 //  PingWardenApp.swift
 //  PingWarden
 //
-//  Main application entry point and UI for Ping Warden.
-//
 //  Copyright (c) 2025-2026 Oliver Ames. All rights reserved.
 //  Licensed under the MIT License.
 //
@@ -20,8 +18,6 @@ private let log = Logger(subsystem: "com.amesvt.pingwarden", category: "App")
 // MARK: - Backward Compatible onChange
 
 extension View {
-    /// Backward-compatible onChange modifier that works on macOS 13 and later
-    /// Uses the new two-parameter closure on macOS 14+, falls back to old API on macOS 13
     @ViewBuilder
     func onChangeCompat<V: Equatable>(of value: V, perform action: @escaping (V) -> Void) -> some View {
         if #available(macOS 14.0, *) {
@@ -42,22 +38,7 @@ struct PingWardenApp: App {
 
     var body: some Scene {
         Settings {
-            // Intentionally empty, and intentionally WITHOUT a fixed .frame().
-            //
-            // This Settings scene exists only to host the app-settings command
-            // group below — the real preferences UI is an AppKit-managed
-            // NSWindow (see AppDelegate.showSettingsWindow), so this scene's
-            // window is a hidden phantom that is never presented.
-            //
-            // The previous `EmptyView().frame(width: 1, height: 1)` pinned that
-            // phantom window's content to a 1pt-wide hard constraint. On
-            // macOS 26+ that degenerate geometry drives the backing
-            // NSHostingView into a re-entrant Update-Constraints-in-Window loop
-            // and crashes with NSGenericException ("...more Update Constraints
-            // in Window passes than there are views in the window"). The crash
-            // report's window bounds literally read width 1, matching the old
-            // frame. Letting the empty content size itself removes the
-            // conflicting constraint and the loop.
+            // No fixed .frame(): on macOS 26 a 1pt-wide phantom Settings window crashes in a re-entrant Update-Constraints-in-Window loop.
             EmptyView()
         }
         .commands {
@@ -66,8 +47,7 @@ struct PingWardenApp: App {
                     appDelegate.openAbout()
                 }
             }
-            // Declared here rather than inserted into NSApp.mainMenu, which
-            // SwiftUI rebuilds and so dropped the item.
+            // Declared here because SwiftUI rebuilds NSApp.mainMenu and drops inserted items.
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
                     appDelegate.checkForUpdates()
@@ -84,8 +64,6 @@ struct PingWardenApp: App {
     }
 }
 
-/// Observe the offer at the command boundary so changes after app launch
-/// update the Help menu even though the Settings scene hosts no window.
 @MainActor
 struct PingWardenHelpCommands: Commands {
     @ObservedObject var appDelegate: AppDelegate
@@ -109,7 +87,6 @@ struct PingWardenHelpCommands: Commands {
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, SPUUpdaterDelegate, ObservableObject {
     private static let whatsNewMenuItemTag = 180
-    // Sparkle feed URL is defined in Info.plist (SUFeedURL) as the single source of truth.
 
     private var updaterController: SPUStandardUpdaterController?
     private var updaterStartupError: Error?
@@ -128,10 +105,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     private var statusMenu: NSMenu?
     private var settingsWindow: NSWindow?
     private var aboutWindow: NSWindow?
-    /// The setup window: first-run introduction, Finish Setup, and Repair.
     private var welcomeWindow: NSWindow?
     private var setupModel: OnboardingModel?
-    /// Measures the setup window's content for a proposed size.
     private var setupWindowMeasure: ((NSSize) -> NSSize)?
     private var setupWindowObservation: AnyCancellable?
     private var licenseNoticeWindow: NSWindow?
@@ -150,33 +125,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     private let protectionExperience = ProtectionExperienceCoordinator.shared
     private let settingsNavigation = SettingsNavigationModel()
     private var isTerminating = false
-    /// Why this process started. Read once at launch; a later source can
-    /// mark it through `recordLaunchReason(_:)` before Settings is decided.
     private var launchReasonState = LaunchReasonState(signals: LaunchSignals())
-    /// Holds the launch Settings decision until the welcome and license
-    /// notice decisions have both run.
     private var launchPresentationGate = LaunchPresentationGate()
-    /// Written just before Sparkle relaunches the app, read and cleared at
-    /// the next launch. Lives in the app's own defaults, not the App Group.
     nonisolated private static let updateRelaunchMarkerKey = "UpdaterRelaunchRequestedAt"
-    /// Version whose release notes are on offer; nil once opened or when
-    /// nothing is new. Published so the SwiftUI Help menu tracks it.
     @Published private(set) var whatsNewVersion: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         log.info("Ping Warden launching...")
 
-        // Read while the launch Apple event is still current. A launch the
-        // person started opens Settings when Control Center Only hides both
-        // icons; login, session restore, update relaunch, and Control Center
-        // launches stay silent.
-        //
-        // Session restore: "Reopen windows when logging back in" relaunches
-        // apps without keyAELaunchedAsLogInItem, so launchIsDefault is the
-        // signal for it. NSApp.disableRelaunchOnLogin() would also stop that
-        // relaunch, but someone who never turned on Launch at Login may rely
-        // on it to bring Ping Warden back after a restart, and removing a
-        // route that keeps protection running would be a silent regression.
+        // Read while the launch Apple event is still current.
         let launchEvent = NSAppleEventManager.shared().currentAppleEvent
         launchReasonState = LaunchReasonState(signals: LaunchSignals(
             launchedAsLoginItem: launchEvent?.eventID == kAEOpenApplication
@@ -197,44 +154,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         sessionCoordinator.onSessionStateChanged = { [weak self] in
             self?.updateQuickActionMenuItems()
         }
-        // A crashed process cannot reload the Control Center control, so it
-        // may still show Protected from before the crash (#101). Ask for a
-        // fresh value now; the value provider checks the running app and the
-        // live awdl0 flags. Recovery points the coordinator sees (helper
-        // answering again, Repair, wake) share the same coalesced reload.
         protectionExperience.controlRefreshHandler = { trigger in
             ControlCenterSupport.requestPingProtectionRefresh(trigger)
         }
         ControlCenterSupport.requestPingProtectionRefresh(.appLaunch)
-        // The coordinator decides when a helper problem is worth one offer
-        // of Repair (HelperRepairOffer in Core); this shows it.
         protectionExperience.repairOfferHandler = { [weak self] problem in
             self?.presentRepairOffer(for: problem) ?? false
         }
 
         protectionExperienceObservation = protectionExperience.objectWillChange.sink { [weak self] in
-            // Published changes arrive before mutation; refresh on the next
-            // main-actor turn so the menu sees the settled repair state.
+            // Published changes arrive before mutation; refresh on the next main-actor turn.
             Task { @MainActor in self?.updateMenuItem() }
         }
 
-        // Anonymous crash reporting defaults on only when no choice is saved.
-        // The Settings privacy toggle is checked before SDK startup.
         CrashReporter.startIfEnabled()
 #if DEBUG
-        // Proves the DSN path end to end without touching production data:
-        // Debug builds report under the `development` environment.
         if ProcessInfo.processInfo.arguments.contains("--sentry-test-event") {
             CrashReporter.sendDeliveryTestEvent()
         }
 #endif
 
-        // Clear any cached Settings window state from prior builds that may have
-        // injected fullSizeContentView or other window customizations via onAppear.
-        // The SwiftUI Settings scene persists window frames under these keys.
-        // Exclude our own AppKit settings window's autosave frame
-        // ("PingWardenSettings") — deleting it every launch would throw away
-        // the user's window size/position.
         for key in UserDefaults.standard.dictionaryRepresentation().keys {
             if key.contains("NSWindow Frame") && key.contains("Settings") && !key.contains("PingWardenSettings") {
                 UserDefaults.standard.removeObject(forKey: key)
@@ -243,13 +182,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
         // Initialize monitoring before Sparkle so first-run UX can be gated on setup state.
         let monitor = PingWardenMonitor.shared
-        // Setup, repair, and protection signals reach crash reporting only
-        // while it is on; CrashReporter drops them otherwise.
         monitor.telemetryHandler = { signal in CrashReporter.submit(signal) }
 
-        // Licensing: grandfather existing installs (protection already
-        // enabled and helper already approved) for 90 days, then enforce
-        // the license gate.
         LicenseManager.shared.establishGrandfatheringIfNeeded(helperEnabled: monitor.isHelperRegistered)
         LicenseManager.shared.onReverificationSettled = { [weak self] in
             Task { @MainActor in
@@ -260,13 +194,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         LicenseManager.shared.startPeriodicReverification()
         LicenseManager.shared.reverifyAtLaunchIfNeeded()
 
-        // The monitor only restores persisted protection when the gate
-        // already held before grandfathering ran. A freshly grandfathered
-        // install is restored by the launch reconcile below, which joins
-        // any enable already in flight. A persisted intent whose
-        // entitlement is gone is cleared here. Without an approved helper,
-        // the intent waits for Finish Setup: enabling now would open Login
-        // Items with no action from the person and stall for a minute.
         switch ProtectionExperiencePolicy.launchIntentAction(
             persistentProtectionEnabled: PingWardenPreferences.shared.isMonitoringEnabled,
             licenseAllowsProtection: LicenseManager.shared.canEnableProtection,
@@ -290,9 +217,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 #else
         let debugWindowTarget: String? = nil
 #endif
-        // Check on launch and while the app is in use. The persisted timestamp
-        // prevents relaunches or missed weeks from producing repeated prompts.
-        // This first check also settles the launch Settings decision.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
             self.presentDueLicenseNotice(allowBackground: true)
@@ -301,18 +225,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             }
         }
 
-        // Initialize Sparkle updater and start explicitly so failures can be logged clearly.
         updaterController = SPUStandardUpdaterController(
             startingUpdater: false,
             updaterDelegate: self,
             userDriverDelegate: nil
         )
         updaterController?.updater.clearFeedURLFromUserDefaults()
-        // Defer only while the first-run introduction is still pending. Someone
-        // who declines the helper and stays on the free dashboard is in a
-        // supported state, and must still get scheduled update checks, security
-        // fixes included. Keying this to helper registration alone left those
-        // installs never checking for updates at all.
         if monitor.isHelperRegistered
             || !welcomePresentation.shouldPresentAutomatically(helperIsRegistered: monitor.isHelperRegistered) {
             _ = startUpdaterIfNeeded()
@@ -320,37 +238,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             log.info("Deferring Sparkle updater start until the first-run introduction closes")
         }
 
-        // Check for quarantine issues and help user if needed
         QuarantineHelper.showQuarantineHelpIfNeeded()
 
-        // Set dock icon visibility based on preference
         updateDockIconVisibility()
 
-        // Observe monitor state changes
         monitorStateObserverToken = monitor.addStateObserver { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 self.protectionExperience.refreshFromMonitor()
                 self.updateMenuBarIcon()
                 self.updateMenuItem()
-                // If Sparkle was deferred during first-run setup, start it as
-                // soon as the helper registration completes — otherwise
-                // automatic update checks stay silently disabled all session.
                 if PingWardenMonitor.shared.isHelperRegistered {
                     self.startUpdaterIfNeeded()
                 }
             }
         }
 
-        // Decide before the status menu is built whether this launch follows
-        // an update; the What's New item only exists while there is one.
         prepareWhatsNewOffer()
 
-        // Setup menu bar (unless an icon-hiding mode is on AND the widget is available)
-        // Always check if widget is actually available before hiding menu bar
         let widgetAvailable = ControlCenterSupport.isAvailableForCurrentApp()
-        // Both saved icon-hiding choices survive a temporary fallback.
-        // The policy shows a menu icon until the control becomes usable again.
         if !InterfaceVisibilityPolicy.isMenuBarIconHidden(
             mode: PingWardenPreferences.shared.interfaceVisibilityMode,
             controlCenterAvailable: widgetAvailable
@@ -358,8 +264,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             setupMenuBar()
         }
 
-        // Helper setup can remain incomplete when someone only wants the
-        // free dashboard. Show the optional introduction once, not every launch.
         if !monitor.isHelperRegistered {
             log.info("Helper setup is incomplete")
             if debugWindowTarget == nil {
@@ -374,18 +278,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             }
         } else {
             log.info("Helper already registered")
-            // Reconcile both directions at startup: start if the user wants
-            // protection and it isn't running, but also stop if a widget/
-            // Shortcuts toggle turned it off while the app wasn't running.
             handleMonitoringStateChange()
 
-            // A registration can outlive the launchd job behind it, which
-            // makes every request time out while the app looks set up and
-            // skips the introduction. Only report here; rebuilding the
-            // registration waits for the person to choose setup or Repair.
-            //
-            // The launch Settings decision waits for this probe, so Settings
-            // never opens and then has the welcome window land on top of it.
             monitor.confirmHelperResponds { [weak self] responds in
                 Task { @MainActor in
                     guard let self else { return }
@@ -410,12 +304,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
 #endif
 
-        // Setup Game Mode detector if enabled
         if PingWardenPreferences.shared.gameModeAutoDetect {
             setupGameModeDetector()
         }
 
-        // Observe preference changes from widget (uses distributed notifications for cross-process)
         monitoringObserver = DistributedNotificationCenter.default().addObserver(
             forName: .awdlMonitoringStateChanged,
             object: nil,
@@ -426,7 +318,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             }
         }
 
-        // Observe Control Center mode changes
         controlCenterObserver = NotificationCenter.default.addObserver(
             forName: .controlCenterModeChanged,
             object: nil,
@@ -437,7 +328,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             }
         }
 
-        // Observe dock icon visibility changes
         dockIconObserver = NotificationCenter.default.addObserver(
             forName: .dockIconVisibilityChanged,
             object: nil,
@@ -448,7 +338,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             }
         }
 
-        // Observe Game Mode auto-detect changes
         gameModeObserver = NotificationCenter.default.addObserver(
             forName: .gameModeAutoDetectChanged,
             object: nil,
@@ -474,8 +363,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         installSettingsShortcutMonitor()
         installSettingsSectionObserver()
 
-        // Observe all window close events so we can update dock icon visibility
-        // when any foreground utility window closes.
         windowObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
             object: nil,
@@ -486,8 +373,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             }
         }
 
-        // Timers do not fire during sleep, and the helper can restart while
-        // the Mac sleeps. Recheck the pause and reconcile protection on wake.
+        // Timers do not fire during sleep, and the helper can restart while the Mac sleeps.
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
@@ -498,14 +384,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 await self.protectionExperience.handleSystemWake()
                 self.updateMenuBarIcon()
                 self.updateMenuItem()
-                // Give a helper that restarted during sleep a moment, then
-                // make sure it answers while protection needs it.
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 self.protectionExperience.confirmHelperAfterWake()
             }
         }
-        // An offer of Repair that waited (for example while a game was in
-        // front) is shown once Ping Warden is in front again.
         repairOfferActivationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -519,10 +401,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         return false
     }
 
-    /// Quit waits briefly for the helper to confirm the stop. Without the
-    /// wait, AWDL stays down until the helper notices the closed connection,
-    /// which can take up to a minute, and an enable still in flight could
-    /// land after the app is gone.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let waiting = protectionExperience.prepareForTermination {
             NSApp.reply(toApplicationShouldTerminate: true)
@@ -531,9 +409,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // Issue #28: when the menu bar icon is hidden (Control Center mode) and
-        // the Dock icon is off, opening the app again is the way back in.
-        // Always open Settings when the app is re-opened with no visible windows.
         if !flag {
             openSettings()
         }
@@ -549,9 +424,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         log.info("Ping Warden terminating...")
         isTerminating = true
 
-        // A timed-out enable's event may still be waiting for a late reply.
-        // Record it on this thread, not through the main-queue hop the
-        // telemetry handler uses, so it is stored before the process exits.
+        // Recorded on this thread, not through a main-queue hop, so it is stored before the process exits.
         PingWardenMonitor.shared.flushHeldTelemetry { CrashReporter.record($0) }
 
         gameModeDetector?.stop()
@@ -611,12 +484,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let welcomeVisible = welcomeWindow?.isVisible ?? false
         let licenseNoticeVisible = licenseNoticeWindow?.isVisible ?? false
 
-        // Hide Menu Bar Icon (4.2.1 and earlier) keeps the Dock icon on, the
-        // old lockout guard, without rewriting the saved Show Dock Icon
-        // choice. Control Center Only hides the Dock icon too; opening the
-        // app from Finder, Spotlight, or Launchpad then reaches Settings
-        // through applicationShouldHandleReopen, or through
-        // openSettingsIfNoVisibleEntryPoint on a fresh launch.
         let dockIconShown = InterfaceVisibilityPolicy.isDockIconShown(
             mode: PingWardenPreferences.shared.interfaceVisibilityMode,
             showDockIconPreference: PingWardenPreferences.shared.showDockIcon,
@@ -633,7 +500,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
     // MARK: - NSWindowDelegate
 
-    /// A setup step that fit one display may not fit the next.
     func windowDidChangeScreen(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === welcomeWindow else { return }
         fitSetupWindow(animate: false)
@@ -642,7 +508,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
 
-        // Update dock icon visibility when a managed window closes.
         if window === settingsWindow || window === aboutWindow || window === welcomeWindow || window === licenseNoticeWindow {
             if window === settingsWindow {
                 settingsWindow = nil
@@ -654,14 +519,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 welcomeWindow = nil
                 setupWindowObservation = nil
                 setupWindowMeasure = nil
-                // Closing is Not Now. A registration already submitted
-                // keeps running in the monitor; only the window's polling stops.
                 setupModel?.windowWillClose()
                 setupModel = nil
-                // The introduction has been seen, so the first-run deferral is
-                // over whether or not the helper was approved. Starting here
-                // rather than when the window opens keeps Sparkle's own
-                // permission prompt from stacking on top of the welcome.
                 _ = startUpdaterIfNeeded()
             }
             if window === licenseNoticeWindow {
@@ -684,7 +543,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
     private func handleGameModeAutoDetectChange() {
         if PingWardenPreferences.shared.gameModeAutoDetect {
-            // Stop existing detector first to prevent duplicates
             gameModeDetector?.stop()
             setupGameModeDetector()
         } else {
@@ -699,7 +557,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         Task { @MainActor in
             await protectionExperience.setGameModeActive(isActive)
             updateMenuItem()
-            // A Repair offer held back while the game was in front.
             if !isActive { protectionExperience.retryPendingRepairOffer() }
         }
     }
@@ -710,8 +567,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         WelcomePresentationState(defaults: PingWardenPreferences.shared.defaults)
     }
 
-    /// Open the setup window, or bring it forward. An open window switches
-    /// to a different entry point, such as Repair, in place.
     private func showSetupWindow(mode: OnboardingMode) {
         if let welcomeWindow, let setupModel {
             if setupModel.mode != mode {
@@ -741,14 +596,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         presentSetupWindow(model: model)
     }
 
-    /// After a license is activated in Settings, end with Ping Protection
-    /// on: at once when the helper is ready, after approval when it is not
-    /// approved yet, and after Repair when it is approved but not
-    /// answering. The decisions are `LicenseActivationFollowUp` and
-    /// `LicenseActivationProtection` in Core.
     private func continueSetupAfterLicenseActivation() {
-        // A read of the registration, so a change made in System Settings
-        // moments ago is not hidden by the status cache.
         PingWardenMonitor.shared.refreshHelperStatus()
         let openWindow = setupModel.map {
             LicenseActivationFollowUp.OpenWindow(mode: $0.mode, step: $0.step)
@@ -766,14 +614,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         case .turnProtectionOn:
             Task { await turnOnProtectionAfterLicense(repairsSilentHelper: true) }
         case .openApproval:
-            // Setup turns protection on when approval finishes.
             showSetupWindow(mode: .finishSetup)
         case .showApprovalInOpenWindow:
             setupModel?.showApprovalAfterLicense()
             bringSetupWindowForward()
         case .bringOpenWindowForward:
-            // Approval turns protection on by itself; a Repair in progress
-            // is told to.
             if setupModel?.mode == .repair {
                 setupModel?.turnsProtectionOnWhenRepaired = true
             }
@@ -783,9 +628,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
     }
 
-    /// Turn protection on through the toggle's own path. When that finds
-    /// the helper silent (its silence was not yet known), continue with
-    /// Repair once, as a known-silent helper would have.
     private func turnOnProtectionAfterLicense(repairsSilentHelper: Bool) async {
         let decision = await protectionExperience.turnOnProtectionAfterLicenseActivation()
         updateMenuItem()
@@ -804,11 +646,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         await repairHelperAfterLicense()
     }
 
-    /// Repair after a license activation, as from the Repair… menu item:
-    /// check whether the helper answers, and open the Repair screen (or
-    /// switch an open setup window to it in place) only when it must be
-    /// approved again. That screen waits for Approve Helper, and a
-    /// successful Repair turns protection on.
     private func repairHelperAfterLicense() async {
         let check = await protectionExperience.checkHelperForRepair()
         guard !protectionExperience.isTerminating else { return }
@@ -821,8 +658,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 await turnOnProtectionAfterLicense(repairsSilentHelper: false)
                 return
             }
-            // The check could not finish its work; say why, as the menu's
-            // Repair does.
             updateMenuItem()
             let result = NSAlert()
             result.messageText = report.title
@@ -833,9 +668,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
     }
 
-    /// The setup window comes to the front in every interface mode,
-    /// including a hidden Dock icon or Control Center Only: the window
-    /// shows a Dock icon while it is open.
     private func bringSetupWindowForward() {
         guard let welcomeWindow else { return }
         NSApp.setActivationPolicy(.regular)
@@ -857,12 +689,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 #else
         let hostingController = NSHostingController(rootView: setupView)
 #endif
-        // The window owns its size and fits it to each step in
-        // fitSetupWindow. Following the controller's preferred size crashed
-        // on displays shorter than a step (PING-WARDEN-D, #144): AppKit
-        // shrank the window to the screen, the hosting view asked for its
-        // full height again, and AppKit raised NSGenericException after too
-        // many constraint passes.
+        // The window owns its size: following the controller's preferred size crashed on short displays.
         hostingController.sizingOptions = []
         setupWindowMeasure = { [weak hostingController] proposal in
             hostingController?.sizeThatFits(in: proposal) ?? proposal
@@ -889,14 +716,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         setupModel = model
         fitSetupWindow(animate: false)
         window.center()
-        // Steps and their content change through the model. Fit after the
-        // change lands, outside any layout pass.
+        // Fit after the change lands, outside any layout pass.
         setupWindowObservation = model.objectWillChange.sink { [weak self] in
             Task { @MainActor in self?.fitSetupWindow(animate: true) }
         }
         CrashReporter.record(.breadcrumb(.setupWindowOpened))
 
-        // Show dock icon while the setup window is open
         NSApp.setActivationPolicy(.regular)
 
         window.makeKeyAndOrderFront(nil)
@@ -905,9 +730,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         ensureApplicationMenuItems()
     }
 
-    /// Size the setup window to its current step, no taller than the
-    /// visible part of its display, keeping the top edge in place. A step
-    /// that doesn't fit scrolls inside the window.
     private func fitSetupWindow(animate: Bool) {
         guard let window = welcomeWindow, let measure = setupWindowMeasure,
               let screen = window.screen ?? NSScreen.main else { return }
@@ -925,8 +747,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         window.setFrame(frame, display: true, animate: animates)
     }
 
-    /// Closing is Not Now: nothing is lost, and the introduction does not
-    /// open on its own again.
     private func closeSetupWindow() {
         setupWindowObservation = nil
         setupWindowMeasure = nil
@@ -937,9 +757,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         updateDockIconVisibility()
     }
 
-    /// Repair, shared by the menu: check that the helper answers, report
-    /// success in place, and open the setup window's approval step only
-    /// when the helper must be approved again.
     private func runHelperRepairCheck() async -> HelperTestReport? {
         switch await protectionExperience.checkHelperForRepair() {
         case .finished(let report):
@@ -987,7 +804,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         )
 
         let hostingController = NSHostingController(rootView: view)
-        // The window owns its size; see showAbout.
         hostingController.sizingOptions = []
         hostingController.view.frame = NSRect(origin: .zero, size: LicenseTransitionNoticeView.contentSize)
 
@@ -1047,8 +863,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         case "about":
             showAbout()
         case let name where name.hasPrefix("onboarding-"):
-            // A fixed setup-window state that performs nothing, for
-            // screenshots: --show-window=onboarding-approve-waiting
             if let model = OnboardingModel.previewModel(named: String(name.dropFirst("onboarding-".count))) {
                 model.actions.close = { [weak self] in self?.closeSetupWindow() }
                 presentSetupWindow(model: model)
@@ -1076,16 +890,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         updateMenuBarIcon()
         statusMenu = NSMenu()
         statusMenu?.delegate = self
-        // Manual isEnabled control for the pause/resume items: with
-        // autoenablesItems left on, AppKit re-enables any item whose target
-        // responds to its action every time the menu opens, overriding the
-        // assignments in updateQuickActionMenuItems().
+        // With autoenablesItems on, AppKit re-enables any item whose target responds to its action.
         statusMenu?.autoenablesItems = false
 
-        // State first, so the menu opens on what the app is doing.
         let statusMenuItem = NSMenuItem(title: "Status: Checking…", action: nil, keyEquivalent: "")
         statusMenuItem.tag = 100
-        // A readout, not a command; enabled it looked clickable.
         statusMenuItem.isEnabled = false
         statusMenu?.addItem(statusMenuItem)
 
@@ -1106,7 +915,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         )
         showMetricsItem.tag = 160
         showMetricsItem.target = self
-        // Open Dashboard keeps the chart symbol it shares with the sidebar.
         showMetricsItem.image = menuSymbol("speedometer")
         statusMenu?.addItem(showMetricsItem)
 
@@ -1161,7 +969,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         updateQuickActionMenuItems()
         handleMenuMetricsPreferenceChange()
 
-        // Settings
         let settingsItem = NSMenuItem(
             title: "Settings…",
             action: #selector(openSettings),
@@ -1171,7 +978,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         settingsItem.image = menuSymbol("gearshape")
         statusMenu?.addItem(settingsItem)
 
-        // Release notes for the version just installed, offered until opened.
         if let whatsNewVersion {
             let whatsNewItem = NSMenuItem(
                 title: "What's New in \(whatsNewVersion)…",
@@ -1184,7 +990,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             statusMenu?.addItem(whatsNewItem)
         }
 
-        // Check for Updates (Sparkle)
         let updateItem = NSMenuItem(
             title: "Check for Updates…",
             action: #selector(checkForUpdates),
@@ -1199,7 +1004,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         helpItem.image = menuSymbol("questionmark.circle")
         statusMenu?.addItem(helpItem)
 
-        // About
         let aboutItem = NSMenuItem(
             title: "About Ping Warden",
             action: #selector(showAbout),
@@ -1209,8 +1013,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         aboutItem.image = menuSymbol("info.circle")
         statusMenu?.addItem(aboutItem)
 
-        // Shown only while unlicensed; the license pane carries the donation
-        // conversion path, so the menu no longer needs a Donate item.
         let licenseItem = NSMenuItem(
             title: "Buy a License…",
             action: #selector(openLicenseSettings),
@@ -1257,9 +1059,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         stopMenuMetricsMonitoring()
     }
 
-    /// Marks this launch with a reason learned after
-    /// `applicationDidFinishLaunching`. Takes effect only before the launch
-    /// Settings decision runs.
     func recordLaunchReason(_ reason: LaunchReason) {
         launchReasonState.record(reason)
     }
@@ -1269,9 +1068,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         openSettingsIfNoVisibleEntryPoint()
     }
 
-    /// Control Center Only leaves no menu bar or Dock icon, so a launch the
-    /// person started would otherwise show nothing at all. Runs once, after
-    /// the welcome and license notice decisions.
     private func openSettingsIfNoVisibleEntryPoint() {
         let preferences = PingWardenPreferences.shared
         guard InterfaceVisibilityPolicy.shouldOpenSettingsAtLaunch(
@@ -1286,8 +1082,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         openSettings()
     }
 
-    /// Reads and clears the marker `updaterWillRelaunchApplication` leaves.
-    /// Clearing it here keeps a stale marker from silencing a later launch.
     private func consumeUpdateRelaunchMarker() -> Bool {
         let defaults = UserDefaults.standard
         let timestamp = defaults.double(forKey: Self.updateRelaunchMarkerKey)
@@ -1313,9 +1107,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         growSettingsWindowForDashboard()
     }
 
-    /// A frame restored from a short settings session can hide the chart,
-    /// so grow to the default height when the dashboard is what was asked
-    /// for. The rest of the dashboard scrolls.
     private func growSettingsWindowForDashboard() {
         guard let window = settingsWindow, let screen = window.screen ?? NSScreen.main else { return }
         let target: CGFloat = 780
@@ -1331,8 +1122,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         showAbout()
     }
 
-    /// The dashboard's target summary asks for the Targets pane by name; the
-    /// dashboard view has no handle on the navigation model, so it posts.
     private func installSettingsSectionObserver() {
         NotificationCenter.default.addObserver(
             forName: .pingWardenOpenSettingsSection,
@@ -1363,9 +1152,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
     private func showSettingsWindow() {
         if let settingsWindow {
-            // Without a Dock icon a minimized window has nowhere to be
-            // restored from, so Settings… and Open Dashboard… restore it.
-            // Open Dashboard… reaches here through openSettings().
             if settingsWindow.isMiniaturized {
                 settingsWindow.deminiaturize(nil)
             }
@@ -1381,12 +1167,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             }
         )
         let hostingController = NSHostingController(rootView: settingsView)
-        // The window owns its size: minSize below and the root view's
-        // minimum frame bound it. With the default .standardBounds the
-        // controller re-measured the whole layout on every dashboard sample.
+        // With the default .standardBounds the controller re-measured the whole layout on every dashboard sample.
         hostingController.sizingOptions = []
-        // Fits a laptop screen; the dashboard scrolls. A frame the person
-        // saved under the autosave name below still wins.
         let defaultSize = NSSize(width: 900, height: 780)
 #if DEBUG
         let usesDebugMinimumSize = ProcessInfo.processInfo.arguments.contains("--settings-min-size")
@@ -1418,9 +1200,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         window.toolbarStyle = .unified
         window.titlebarAppearsTransparent = false
         window.toolbar?.showsBaselineSeparator = false
-        // Center first, then attach the autosave name: setFrameAutosaveName
-        // restores any saved frame, so the restored position must not be
-        // clobbered by a subsequent center().
+        // Center first: setFrameAutosaveName restores any saved frame.
         window.center()
         if !usesDebugMinimumSize {
             window.setFrameAutosaveName("PingWardenSettings")
@@ -1442,15 +1222,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
         let aboutView = AboutView()
         let hostingController = NSHostingController(rootView: aboutView)
-        // The window owns its size, as Settings does. PING-WARDEN-D (#144)
-        // was AppKit's fatal "more Update Constraints in Window passes than
-        // there are views" exception, raised while a window took its frame
-        // from its hosting view's constraints and the new frame invalidated
-        // the hosting view's safe area again. With the default
-        // .standardBounds, About and the license notice were the only
-        // windows here sized that way. The style mask is also set when the
-        // window is made, so adding the full-size content view no longer
-        // resizes an open window.
+        // The window owns its size: taking its frame from the hosting view's constraints raised AppKit's fatal "more Update Constraints in Window passes than there are views".
         hostingController.sizingOptions = []
         let initialSize = NSSize(width: 420, height: 480)
         hostingController.view.frame = NSRect(origin: .zero, size: initialSize)
@@ -1474,7 +1246,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         aboutWindow = window
         CrashReporter.record(.breadcrumb(.aboutWindowOpened))
 
-        // Show dock icon when about window opens
         NSApp.setActivationPolicy(.regular)
         
         window.makeKeyAndOrderFront(nil)
@@ -1488,9 +1259,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
     // MARK: - What's New
 
-    /// Sparkle shows release notes only before an update installs, so someone
-    /// who clicked Install without reading has nothing in the app afterwards
-    /// that says what changed. Decide once per launch whether to offer them.
     private func prepareWhatsNewOffer() {
         guard let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else {
             log.warning("Bundle has no CFBundleShortVersionString; skipping What's New")
@@ -1498,8 +1266,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
         let preferences = PingWardenPreferences.shared
         guard let lastSeenVersion = preferences.lastSeenWhatsNewVersion else {
-            // Fresh install: nothing to catch up on. Record the baseline so
-            // the next update is the first one offered.
             preferences.lastSeenWhatsNewVersion = currentVersion
             return
         }
@@ -1510,8 +1276,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         whatsNewVersion = currentVersion
     }
 
-    /// Opens the release notes for the running version and retires the offer
-    /// from both menus. The menu item is the whole surface: no window, no alert.
     @objc func openWhatsNew() {
         guard let version = whatsNewVersion else { return }
         if let url = WhatsNewPolicy.releaseNotesURL(for: version) {
@@ -1579,8 +1343,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             aboutItem.action = #selector(showAbout)
         }
 
-        // Check for Updates is declared as a SwiftUI command, which survives
-        // the menu rebuilds that removed an item inserted here.
         if let settingsItem = appMenu.items.first(where: { $0.keyEquivalent == "," || $0.title == "Settings…" }) {
             settingsItem.title = "Settings…"
             settingsItem.target = self
@@ -1630,11 +1392,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
     }
 
-    /// Sparkle calls this on every update check. Returning nil falls back to
-    /// the `SUFeedURL` in Info.plist (stable channel). Returning the beta URL
-    /// makes Sparkle pull `appcast-beta.xml` for opted-in users. The beta
-    /// appcast is on the same gh-pages branch, signed with the same EdDSA
-    /// key, just a separate XML file.
     nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
         guard PingWardenPreferences.shared.betaChannelEnabled else {
             return nil
@@ -1642,9 +1399,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         return "https://oliverames.github.io/ping-warden/appcast-beta.xml"
     }
 
-    /// "Install and Relaunch" starts a new process that would otherwise count
-    /// as a direct launch and open Settings in Control Center Only. The
-    /// marker tells the next launch to stay silent.
     nonisolated func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: AppDelegate.updateRelaunchMarkerKey)
     }
@@ -1675,7 +1429,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         button.image = image
         button.toolTip = isMonitoring ? "Ping Protection: Active" : "Ping Protection: Inactive"
 
-        // Accessibility for VoiceOver
         button.setAccessibilityLabel(accessibilityDesc)
         button.setAccessibilityRole(.button)
     }
@@ -1758,9 +1511,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         isStatusMenuOpen = true
         syncMenuMetricsTargetIfNeeded()
         updateMenuItem()
-        // Live dropdown metrics only run while the menu can actually show
-        // them; opening starts the probe and intervention polling and
-        // closing tears it down again.
         if PingWardenPreferences.shared.showMenuDropdownMetrics {
             startMenuMetricsMonitoring()
         }
@@ -1778,7 +1528,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     }
 
     @objc private func toggleMonitoring() {
-        // Debounce rapid toggles to prevent race conditions
         let now = Date()
         guard now.timeIntervalSince(lastToggleTime) > 0.5 else {
             log.debug("Toggle debounced - too soon since last toggle")
@@ -1786,8 +1535,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
         lastToggleTime = now
 
-        // The item's title comes from the same decision, so what it says is
-        // what it does.
         let action = protectionExperience.toggleAction()
         guard action != .finishSetup else {
             showSetupWindow(mode: .finishSetup)
@@ -1812,17 +1559,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
     }
 
-    /// The menu has no place to show `lastError`, so an action started from
-    /// it reports a failure in one alert. Automated paths never do this;
-    /// their errors wait in the Dashboard and Settings.
     private func presentMenuActionFailure(title: String) {
         guard let message = protectionExperience.lastError else { return }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         alert.alertStyle = .warning
-        // A silent helper is offered Repair right here, instead of only
-        // naming where Repair lives. Nothing runs until it is clicked.
         let offersRepair = protectionExperience.shouldOfferHelperRepair
             && protectionExperience.canRepairHelper
         if offersRepair {
@@ -1838,12 +1580,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
     }
 
-    /// Offer Repair on the app's own initiative, once per failure episode
-    /// (the coordinator decides when). Returns false when now is a bad
-    /// moment, and the offer waits: a game is in front, the setup window
-    /// is already handling the helper, the menu or another notice is open.
-    /// A Dashboard or General settings pane already in front shows its own
-    /// Repair row, which counts as the offer.
     private func presentRepairOffer(for problem: HelperRepairOffer.Problem) -> Bool {
         guard !isTerminating, !protectionExperience.isTerminating else { return false }
         if welcomeWindow != nil { return true }
@@ -1861,8 +1597,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         alert.alertStyle = .warning
         alert.addButton(withTitle: HelperRepairOffer.Copy.repairButton)
         alert.addButton(withTitle: HelperRepairOffer.Copy.notNowButton)
-        // Shown after the coordinator returns, so the episode is already
-        // marked offered when the person answers.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             NSApp.activate(ignoringOtherApps: true)
@@ -1873,9 +1607,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         return true
     }
 
-    /// The Repair… menu item's work after its confirmation: check the
-    /// helper, report the result, or continue in the Repair screen when it
-    /// must be approved again.
     private func runRepairAndReport() {
         Task {
             guard let report = await runHelperRepairCheck() else { return }
@@ -1891,8 +1622,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     }
 
     private func presentLicenseDeniedAlert() {
-        // The coordinator's message already says the same thing, so the
-        // alert states it once rather than appending purchase directions.
         let alert = NSAlert()
         alert.messageText = "Ping Protection Requires a License"
         alert.informativeText = LicenseCopy.required(
@@ -1925,8 +1654,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         confirmation.addButton(withTitle: "Repair")
         confirmation.addButton(withTitle: "Cancel")
         guard confirmation.runModal() == .alertFirstButtonReturn else { return }
-        // A helper that needs approval again continues in the setup
-        // window, which explains the step before macOS shows anything.
         runRepairAndReport()
     }
 
@@ -1978,9 +1705,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             priority: 10
         )
 
-        // The menu shares the Dashboard's poll of the helper instead of
-        // asking the same question on its own timer. Subscribing asks for a
-        // fresh count right away.
         if menuInterventionFeedToken == nil {
             menuInterventionFeedToken = InterventionCountFeed.shared.subscribe { [weak self] count in
                 guard let self else { return }
@@ -2052,9 +1776,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     private func handleMonitoringStateChange() {
         let shouldMonitor = PingWardenPreferences.shared.isMonitoringEnabled
         Task { @MainActor in
-            // A persisted pause restored at launch outranks the stored
-            // protection intent until it expires; resumeProtection enables
-            // blocking when the pause timer fires.
             if !protectionExperience.isPauseActive {
                 _ = await protectionExperience.setPersistentProtection(shouldMonitor)
             }
@@ -2073,8 +1794,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     }
 
     private func handleControlCenterModeChange() {
-        // Control Center widgets require proper code signing to work
-        // For unsigned/ad-hoc signed apps, always keep menu bar visible
         let isProperlySignedForControlCenter = ControlCenterSupport.isAvailableForCurrentApp()
 
         defer { updateDockIconVisibility() }
@@ -2084,7 +1803,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         ) {
             removeMenuBar()
         } else {
-            // Apply the fallback without overwriting either saved choice.
             if statusItem == nil {
                 setupMenuBar()
             }
@@ -2095,7 +1813,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 
 // MARK: - License Transition Notice View
 
-/// Introductory notice and deadline reminders share the purchase and activation flow.
 struct LicenseTransitionNoticeView: View {
     static let contentSize = CGSize(width: 480, height: 560)
 
@@ -2319,20 +2036,13 @@ struct SettingsContentView: View {
 
     private var dashboardContent: some View {
         Group {
-            // DashboardSettingsContent pads all four sides by 20, so the
-            // last card ends as far from the bottom as the first starts
-            // below the toolbar.
             ScrollView {
                 DashboardSettingsContent()
             }
             .scrollContentBackground(.hidden)
             .settingsScrollEdgeTreatment()
         }
-        // No explicit .background here: on macOS 26 the Settings scene
-        // already renders with the system Liquid Glass material, and an
-        // opaque windowBackgroundColor on top would obscure it. On
-        // macOS 13-25 the inherited scene background continues to look
-        // correct without us setting one explicitly.
+        // No explicit .background: on macOS 26 an opaque one would obscure the scene's Liquid Glass material.
     }
 }
 
@@ -2340,11 +2050,6 @@ struct SettingsContentView: View {
 
 private let settingsLog = Logger(subsystem: "com.amesvt.pingwarden", category: "Settings")
 
-/// Small pill badge ("Unavailable", "Needs Permission", etc.) with WCAG AA contrast.
-/// White text on a darker-tinted fill passes >=4.5:1 in both light and dark
-/// mode without depending on the parent background. Replaces the previous
-/// `.opacity(0.2)` pattern which scored 1.71:1 in light mode (text was nearly
-/// invisible to low-vision users).
 struct StatusBadge: View {
     enum Tint {
         case unavailable
@@ -2360,8 +2065,6 @@ struct StatusBadge: View {
             .fontWeight(.semibold)
             .foregroundStyle(.white)
             .padding(.horizontal, 8)
-            // No taller than a line of body text, so a row with a badge
-            // keeps the height and title position of its neighbors.
             .padding(.vertical, 1.5)
             .background(fillColor, in: Capsule())
             .accessibilityLabel(voiceOverLabel)
@@ -2381,9 +2084,6 @@ struct StatusBadge: View {
     }
 }
 
-/// A button title that a spinner stands in for while work runs. The title
-/// keeps its place, so the button and the row around it do not change
-/// width when the spinner appears.
 struct BusyButtonLabel: View {
     let title: String
     let isBusy: Bool
@@ -2405,8 +2105,6 @@ struct BusyButtonLabel: View {
 
 // MARK: - General Settings Content
 
-/// General and Advanced use the same confirmation, operation and result.
-/// The button keeps a spoken label while its progress indicator is visible.
 private struct HelperRepairControl: View {
     var onlyWhenNeeded = false
     @ObservedObject private var experience = ProtectionExperienceCoordinator.shared
@@ -2456,8 +2154,6 @@ private struct HelperRepairControl: View {
                     case .finished(let report):
                         if !experience.isTerminating { result = report }
                     case .needsApproval:
-                        // The setup window explains the approval before
-                        // macOS shows anything, and reports the outcome.
                         if !experience.isTerminating { OnboardingPresenter.present(.repair) }
                     }
                     awaitingResult = false
@@ -2497,8 +2193,6 @@ struct GeneralSettingsContent: View {
         self.onCheckForUpdates = onCheckForUpdates
     }
 
-    /// Either icon-hiding mode removes the menu, and each fixes the Dock
-    /// icon one way, so those options have nothing to act on while it is on.
     private static func effectiveInterfaceMode() -> InterfaceVisibilityMode {
         InterfaceVisibilityPolicy.effectiveMode(
             PingWardenPreferences.shared.interfaceVisibilityMode,
@@ -2506,8 +2200,6 @@ struct GeneralSettingsContent: View {
         )
     }
 
-    /// The Dock icon the current mode requires, or nil when Show Dock Icon
-    /// applies as saved.
     private var dockIconOverride: Bool? {
         InterfaceVisibilityPolicy.dockIconOverride(mode: interfaceMode, controlCenterAvailable: true)
     }
@@ -2631,7 +2323,6 @@ struct GeneralSettingsContent: View {
                                     }
                                 }
                             } label: {
-                                // The glyph alone was a 10-point target.
                                 Image(systemName: "arrow.counterclockwise")
                                     .font(.caption)
                                     .frame(width: 20, height: 20)
@@ -2672,17 +2363,11 @@ struct GeneralSettingsContent: View {
                     }
                 }
 
-                // Shows what the Dock actually does while a mode fixes the
-                // icon: on for Hide Menu Bar Icon, off for Control Center
-                // Only. The saved choice is untouched and returns when the
-                // mode is turned off.
                 Toggle(isOn: Binding(
                     get: { dockIconOverride ?? showDockIcon },
                     set: { showDockIcon = $0 }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
-                        // The custom label doesn't dim with the toggle, so a
-                        // mode-fixed row would otherwise look editable.
                         Text("Show Dock Icon")
                             .foregroundStyle(dockIconOverride != nil ? .tertiary : .primary)
                         Text("Display app icon in the Dock")
@@ -2717,10 +2402,6 @@ struct GeneralSettingsContent: View {
             }
 
             Section {
-                // Bound to the resolved mode rather than a local copy, so a
-                // cancelled confirmation or a legacy Hide Menu Bar Icon value
-                // is never written back by accident. Turning the toggle on
-                // only asks; the confirmation button saves the choice.
                 Toggle(isOn: Binding(
                     get: { interfaceMode == .controlCenterOnly || showingControlCenterConfirm },
                     set: { newValue in
@@ -2733,8 +2414,6 @@ struct GeneralSettingsContent: View {
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 8) {
-                            // Dimmed like Show Dock Icon: the custom label
-                            // does not dim with the disabled toggle.
                             Text(InterfaceVisibilityCopy.controlCenterOnlyTitle)
                                 .foregroundStyle(controlCenterAvailability.isAvailable ? .primary : .tertiary)
                             if !controlCenterAvailability.isAvailable {
@@ -2750,9 +2429,6 @@ struct GeneralSettingsContent: View {
                 .accessibilityHint("Uses the Control Center toggle instead of the menu bar and Dock icons")
                 .disabled(!controlCenterAvailability.isAvailable)
 
-                // Someone who chose Hide Menu Bar Icon in 4.2.1 or earlier
-                // keeps it, with its Dock icon, until they pick another
-                // option here.
                 if interfaceMode == .hideMenuBarIcon {
                     HStack(alignment: .center, spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -2772,10 +2448,6 @@ struct GeneralSettingsContent: View {
             } header: {
                 Text("Interface")
             } footer: {
-                // The reason Control Center is unavailable appears once,
-                // here, beside the Unavailable badge. Otherwise the footer
-                // explains the mode in effect, and collapses when there is
-                // nothing relevant to say.
                 if !controlCenterAvailability.isAvailable {
                     Text(controlCenterAvailability.footerText)
                 } else if let footer = InterfaceVisibilityCopy.interfaceFooter(mode: interfaceMode) {
@@ -2818,8 +2490,6 @@ struct GeneralSettingsContent: View {
             Button(InterfaceVisibilityCopy.confirmationButton) {
                 PingWardenPreferences.shared.enableControlCenterOnly()
             }
-            // Cancel writes nothing, so a legacy Hide Menu Bar Icon choice
-            // stays exactly as it was.
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(InterfaceVisibilityCopy.confirmationMessage)
@@ -2849,14 +2519,10 @@ struct GeneralSettingsContent: View {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
     }
 
-    /// Covers a repair started from Advanced or the setup window too, so
-    /// a second one cannot unregister the helper the first just rebuilt.
     private var setupInProgress: Bool {
         protectionExperience.isRepairingHelper
     }
 
-    /// Finish Setup continues in the setup window at the first incomplete
-    /// step, which shows approval progress and any failure itself.
     private func finishSetup() {
         guard !setupInProgress else { return }
         OnboardingPresenter.present(.finishSetup)
@@ -2884,7 +2550,6 @@ struct LicenseSettingsContent: View {
     var body: some View {
         Form {
             Section {
-                // Title and caption spaced like every other Settings row.
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Image(systemName: license.canEnableProtection ? "checkmark.seal.fill" : "seal")
@@ -2973,9 +2638,6 @@ struct LicenseSettingsContent: View {
     }
 
     private var statusCaption: String {
-        // The entry section disappears once a key verifies, so the status
-        // section is where that confirmation stays visible. LicenseManager
-        // does not expose the verification date, so none is shown.
         if license.hasValidPaidLicense {
             return "License verified. Ping Protection is available on this Mac."
         }
@@ -2988,12 +2650,8 @@ struct LicenseSettingsContent: View {
         return "Enter a license key to enable Ping Protection."
     }
 
-    /// Plain text rather than a secure field, so a paste that picked up too
-    /// much or too little is visible. The key is still stored in the keychain.
     private var keyEntrySection: some View {
         Section("Enter License Key") {
-            // The label sits above a full-width field: beside it, a grouped
-            // form right-aligns the field's text, and a key reads from its start.
             VStack(alignment: .leading, spacing: 6) {
                 Text("License Key")
                     .accessibilityHidden(true)
@@ -3035,13 +2693,9 @@ struct LicenseSettingsContent: View {
         Self.message(for: license.lastVerificationResult)
     }
 
-    /// What a failed verification tells the person. Shared with the setup
-    /// window's license step.
     static func message(for result: LicensePolicy.Verification?) -> String {
         switch result {
         case .revoked:
-            // Gumroad answers the same way for a mistyped key and a refunded
-            // or disabled one, so the copy blames neither.
             return LicenseCopy.keyNotAccepted
         case .invalidKey:
             return "That key does not look like a Gumroad license key. Check it and try again."
@@ -3064,7 +2718,6 @@ struct LicenseSettingsContent: View {
                 ? "License verified. Ping Protection is available."
                 : licenseMessageForLastResult
             if entitled, keyField == submittedKey { keyField = "" }
-            // Without an approved helper, setup continues at approval.
             if entitled { OnboardingPresenter.licenseActivated() }
         }
     }
@@ -3157,14 +2810,11 @@ struct AdvancedSettingsContent: View {
 
     @ObservedObject private var protectionExperience = ProtectionExperienceCoordinator.shared
     @State private var showingRemovalConfirm = false
-    /// Titled outcome of the helper test, including its specific failure.
     @State private var resultAlert: HelperTestReport?
     @State private var diagnosticsResult: DiagnosticsSheetResult?
     @State private var isRunningHelperTest = false
     @State private var isExportingDiagnostics = false
     @State private var maintenanceErrorMessage: String?
-    /// A second confirmation while removal runs would start a second
-    /// unregister and restore sequence on top of the first.
     @State private var isPreparingRemoval = false
     @State private var crashReportingRelaunchRequired = CrashReporter.relaunchRequired
     @State private var crashReportingEnabled = PingWardenPreferences.shared.isCrashReportingEnabled
@@ -3178,8 +2828,6 @@ struct AdvancedSettingsContent: View {
                         HStack(spacing: 8) {
                             Text("Send Crash Reports")
                             if crashReportingRelaunchRequired {
-                                // A pending step, like Fullscreen Detection
-                                // Off, not a feature that is unavailable.
                                 StatusBadge(text: "Relaunch Required", tint: .informational)
                             }
                         }
@@ -3302,8 +2950,6 @@ struct AdvancedSettingsContent: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            // Matches clearLocalDataForRemoval: LicenseManager.resetForRemoval
-            // deletes the saved key and the transition marker as well.
             Text("This turns off Ping Protection, unregisters the helper and Launch at Login, and deletes your settings, custom ping targets, latency session history, this Mac's saved license key, and its license transition status. Keep your Gumroad receipt to enter the key again. Ping Warden then shows the app in Finder and quits, so you can move it to the Trash.")
         }
         .alert(
@@ -3385,8 +3031,6 @@ struct AdvancedSettingsContent: View {
         isPreparingRemoval = true
         settingsLog.info("Preparing Ping Warden for removal")
         Task { @MainActor in
-            // Every failure path below returns and re-enables the button.
-            // Success keeps it disabled while the app quits.
             var quitting = false
             defer {
                 if !quitting { isPreparingRemoval = false }
@@ -3520,8 +3164,7 @@ struct AdvancedSettingsContent: View {
     }
 
     private func clearLocalDataForRemoval() throws {
-        // App Group preferences survive app deletion, so clear them only after
-        // the helper has been turned off and unregistered successfully.
+        // App Group preferences survive app deletion.
         try ProtectedSessionStore().removeAll()
         LicenseManager.shared.resetForRemoval()
         PingWardenPreferences.shared.isCrashReportingEnabled = false
@@ -3559,8 +3202,6 @@ private struct DiagnosticsResultView: View {
                     .padding(12)
             }
             .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
-            // The fill alone barely separates the scrolling contents from
-            // the sheet; the edge shows where the box and its overflow are.
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)))
 
             HStack {
@@ -3625,7 +3266,6 @@ struct AboutView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                // The divider sits midway between the tagline and the links.
                 Spacer(minLength: 20)
 
                 Divider()
@@ -3713,57 +3353,32 @@ struct AboutView: View {
         Link("Report an Issue", destination: Self.reportIssueURL)
     }
 
-    /// Shared with the Help menu so both open the same issue chooser.
     static let reportIssueURL = URL(string: "https://github.com/oliverames/ping-warden/issues/new/choose")!
 }
 
 // MARK: - Game Mode Detector
 
-/// Detects when a game is running so Ping Protection can engage on its own.
-/// Two observation paths feed `GameModeActivationPolicy`: the frontmost app
-/// (via `NSWorkspace` activation events, no permission needed) and a fullscreen
-/// window owned by a game (via `CGWindowListCopyWindowInfo`, which needs Screen
-/// Recording permission to expose window owners). Only apps that declare a game
-/// category or LSSupportsGameMode in their Info.plist count, so a fullscreen
-/// browser or productivity app never trips it. Engagement is skipped on a wired
-/// path, because AWDL shares the Wi-Fi radio and cannot disturb Ethernet.
 final class GameModeDetector: @unchecked Sendable {
     private let detectionQueue = DispatchQueue(
         label: "com.amesvt.pingwarden.game-mode-detection",
         qos: .utility
     )
     private var timer: DispatchSourceTimer?
-    /// Interval the current timer repeats at, so an idle tick replaces the
-    /// timer only when the polling tier actually changes.
     private var timerInterval: TimeInterval?
     private var isRunning = false
     private var isGameModeActive = false
     private let log = Logger(subsystem: "com.amesvt.pingwarden", category: "GameMode")
-    /// Cache of pid → isGame to avoid re-reading Info.plist every 2 seconds.
-    /// Entries are evicted via `appDidTerminateObserver` so the cache cannot
-    /// outgrow the set of currently-running apps for the session.
     private var gameCheckCache: [pid_t: Bool] = [:]
     private var appDidTerminateObserver: NSObjectProtocol?
     private var appDidActivateObserver: NSObjectProtocol?
     private var screenParametersObserver: NSObjectProtocol?
     private var selfDidBecomeActiveObserver: NSObjectProtocol?
-    /// Cached Screen Recording permission, read on `detectionQueue`.
-    /// `CGPreflightScreenCaptureAccess` costs about 13 ms, too much for every
-    /// tick, so it is read at start and again whenever Ping Warden becomes
-    /// active, which is where someone lands after granting it in System
-    /// Settings.
     private var screenRecordingGranted = false
     private var inactiveSamples = 0
     private var idleStreakTicks = 0
-    /// PID of the frontmost app, captured on the main thread from activation
-    /// events and read on `detectionQueue`, so no cross-queue sync is needed.
     private var frontmostPID: pid_t?
     private var pathMonitor: NWPathMonitor?
     private var pathInterface: GameModeActivationPolicy.PathInterface = .unknown
-    /// NWPathMonitor delivers its first sample asynchronously, so the initial
-    /// status check has to wait for it. Without this the check would run against
-    /// the `.unknown` default, which fails toward protection, and a game already
-    /// frontmost at start would briefly take AWDL down even on a wired path.
     private var hasPathSample = false
 
     private static let ignoredFullscreenOwners: Set<String> = [
@@ -3794,7 +3409,6 @@ final class GameModeDetector: @unchecked Sendable {
     }
 
     func start() {
-        // Ensure we're on the main thread for timer scheduling
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
                 self?.start()
@@ -3802,8 +3416,6 @@ final class GameModeDetector: @unchecked Sendable {
             return
         }
 
-        // Screen Recording only gates the fullscreen path; the frontmost-app
-        // path works without it, so this is a degraded mode rather than a failure.
         let screenRecordingGranted = Self.hasScreenRecordingPermission()
         if !screenRecordingGranted {
             log.warning("Screen Recording permission not granted - fullscreen game detection unavailable, frontmost-app detection still active")
@@ -3818,15 +3430,10 @@ final class GameModeDetector: @unchecked Sendable {
             self.screenRecordingGranted = screenRecordingGranted
             self.frontmostPID = initialFrontmostPID
             self.startPathMonitor()
-            // The first status check is driven by the path monitor's first
-            // sample. The safety timer remains the backstop if none arrives,
-            // where an unknown path correctly fails toward protection.
             self.scheduleSafetyTimer()
         }
 
-        // Evict cache entries when their PID terminates so the cache cannot
-        // grow unbounded over a long-running session. macOS reuses PIDs, so
-        // keeping stale entries would also poison the cache after rollover.
+        // macOS reuses PIDs, so entries are evicted when their process terminates.
         if appDidTerminateObserver == nil {
             appDidTerminateObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didTerminateApplicationNotification,
@@ -3849,10 +3456,6 @@ final class GameModeDetector: @unchecked Sendable {
                 queue: .main
             ) { [weak self] notification in
                 let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                // A permission prompt or password sheet over a game activates
-                // briefly without the user leaving the game. Keep the game as
-                // the tracked frontmost app so protection does not drop and
-                // flap back when the dialog closes.
                 guard GameModeActivationPolicy.shouldTrackActivation(bundleIdentifier: app?.bundleIdentifier) else {
                     return
                 }
@@ -3930,9 +3533,7 @@ final class GameModeDetector: @unchecked Sendable {
 
             if isGameModeActive {
                 isGameModeActive = false
-                // Capture the handler instead of self: callers release the
-                // detector right after stop(), and a weak-self block would
-                // then drop this report and leave Game Mode stuck active.
+                // Capture the handler, not self: callers release the detector right after stop().
                 let handler = onGameModeChange
                 DispatchQueue.main.async {
                     handler?(false)
@@ -3941,8 +3542,6 @@ final class GameModeDetector: @unchecked Sendable {
         }
     }
 
-    /// Check if Screen Recording permission is granted
-    /// CGWindowListCopyWindowInfo requires this permission on macOS 10.15+ to get window names
     static func hasScreenRecordingPermission() -> Bool {
         if #available(macOS 10.15, *) {
             return CGPreflightScreenCaptureAccess()
@@ -3960,8 +3559,6 @@ final class GameModeDetector: @unchecked Sendable {
     private func scheduleGameModeStatusCheck() {
         detectionQueue.async { [weak self] in
             guard let self, self.isRunning else { return }
-            // An activation or display change means the user just did
-            // something; drop back to the responsive polling tier.
             self.idleStreakTicks = 0
             self.checkGameModeStatus()
         }
@@ -4018,8 +3615,7 @@ final class GameModeDetector: @unchecked Sendable {
     private func checkGameModeStatus() {
         dispatchPrecondition(condition: .onQueue(detectionQueue))
         let frontmostIsGame = frontmostPID.map { isAppAGame(pid: $0) } ?? false
-        // The fullscreen scan is pointless without Screen Recording, since the
-        // window list then carries no owner info; skip the walk in that case.
+        // Without Screen Recording the window list carries no owner info.
         let fullscreenGame = frontmostIsGame ? false
             : (screenRecordingGranted && isAnyAppFullscreen())
         let engage = GameModeActivationPolicy.shouldEngage(
@@ -4045,9 +3641,6 @@ final class GameModeDetector: @unchecked Sendable {
         guard isGameModeActive else {
             inactiveSamples = 0
             idleStreakTicks += 1
-            // Replace the repeating timer only when the streak crosses into
-            // another tier, so that tier takes effect on the very next tick.
-            // An event-driven check resets the streak and drops back here.
             let tierInterval = GameModePollingPolicy.interval(
                 isActive: false,
                 idleStreakTicks: idleStreakTicks
@@ -4077,20 +3670,16 @@ final class GameModeDetector: @unchecked Sendable {
         let displayBounds = Self.activeDisplayBounds()
         guard !displayBounds.isEmpty else { return false }
 
-        // Get list of windows on screen
         guard let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
 
         for window in windowList {
-            // Fullscreen app content should be a normal app window. Higher
-            // layers are menu extras, overlays, panels, or system UI.
             guard let layer = window[kCGWindowLayer as String] as? Int32,
                   layer == 0 else {
                 continue
             }
 
-            // Get window bounds
             guard let boundsDict = window[kCGWindowBounds as String] as? [String: CGFloat],
                   let x = boundsDict["X"],
                   let y = boundsDict["Y"],
@@ -4101,9 +3690,7 @@ final class GameModeDetector: @unchecked Sendable {
 
             let windowFrame = CGRect(x: x, y: y, width: width, height: height)
 
-            // Check if window covers an active display.
             if Self.windowFrameCoversAnyDisplay(windowFrame, displayBounds: displayBounds) {
-                // Get owner name and PID
                 guard let ownerName = window[kCGWindowOwnerName as String] as? String,
                       let ownerPID = window[kCGWindowOwnerPID as String] as? pid_t else {
                     continue
@@ -4113,12 +3700,10 @@ final class GameModeDetector: @unchecked Sendable {
                     continue
                 }
 
-                // Skip system apps that commonly go fullscreen
                 if Self.ignoredFullscreenOwners.contains(ownerName) {
                     continue
                 }
 
-                // Check if this app is marked as a game
                 if isAppAGame(pid: ownerPID) {
                     log.debug("Fullscreen game detected: \(ownerName)")
                     return true
@@ -4152,8 +3737,6 @@ final class GameModeDetector: @unchecked Sendable {
         }
     }
 
-    /// Checks if an app is categorized as a game by examining its Info.plist.
-    /// Results are cached per-PID to avoid repeated disk I/O on the 2-second timer.
     private func isAppAGame(pid: pid_t) -> Bool {
         if let cached = gameCheckCache[pid] {
             return cached
@@ -4164,25 +3747,19 @@ final class GameModeDetector: @unchecked Sendable {
     }
 
     private func isAppAGameUncached(pid: pid_t) -> Bool {
-        // Get the running application from PID
         guard let app = NSRunningApplication(processIdentifier: pid),
               let bundleURL = app.bundleURL else {
             log.debug("Could not get bundle for PID \(pid)")
             return false
         }
 
-        // Load the bundle to access Info.plist
         guard let bundle = Bundle(url: bundleURL),
               let infoPlist = bundle.infoDictionary else {
             log.debug("Could not load Info.plist for bundle: \(bundleURL.lastPathComponent)")
             return false
         }
 
-        // Check LSApplicationCategoryType for game category. The generic
-        // category is "public.app-category.games", but most titles declare a
-        // subcategory like "public.app-category.action-games" or
-        // "public.app-category.role-playing-games" — those end in "-games"
-        // and do NOT share the generic prefix, so match both shapes.
+        // Subcategories such as "public.app-category.action-games" do not share the generic "public.app-category.games" prefix.
         if let categoryType = infoPlist["LSApplicationCategoryType"] as? String {
             let isGameCategory = categoryType == "public.app-category.games" ||
                 (categoryType.hasPrefix("public.app-category.") && categoryType.hasSuffix("-games"))
@@ -4192,7 +3769,6 @@ final class GameModeDetector: @unchecked Sendable {
             }
         }
 
-        // Check LSSupportsGameMode flag
         if let supportsGameMode = infoPlist["LSSupportsGameMode"] as? Bool, supportsGameMode {
             log.debug("App \(bundleURL.lastPathComponent) supports Game Mode")
             return true

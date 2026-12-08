@@ -19,45 +19,25 @@
 #import "PingWardenMonitor.h"
 
 #define LOG PingWardenHelperLog()
-// Fallback only — the live version is read from the embedded Info.plist by
-// helperVersionString(). Kept current so the fallback is never stale.
 #define HELPER_VERSION @"4.4.4"
 
-// Team ID for code signing validation
 #define TEAM_ID @"PV3W52NDZ3"
 
-// Grace period before exiting when all connections close. Long enough that an
-// app crash + SMAppService relaunch can re-establish XPC without the helper
-// tearing down monitoring and re-enabling AWDL mid-session.
 #define EXIT_GRACE_PERIOD_SECONDS 60.0
 
 @class PingWardenService;
 
 static NSInteger activeConnectionCount = 0;
 static dispatch_queue_t connectionCountQueue;
-// Set on connectionCountQueue once the exit decision is final; connections
-// arriving after this point are rejected so the count check cannot race exit.
 static BOOL isExiting = NO;
-// Mutated only on the main queue (scheduleExit and the main-queue hop in
-// shouldAcceptNewConnection) so cancel/recreate cannot race across threads.
+// Mutated only on the main queue.
 static dispatch_source_t exitTimer = nil;
-// Keep the service and listener alive for the whole process lifetime.
-// main() never returns from dispatch_main(), and ARC is allowed to release
-// locals after their last use — the listener's weak delegate would then go
-// nil and the daemon would silently stop accepting connections.
+// ARC may release locals after their last use, and main() never returns from dispatch_main().
 static PingWardenService *gService = nil;
 static NSXPCListener *gListener = nil;
 
 #pragma mark - Version
 
-/// Resolve the helper's own version string. Prefer the bundle's
-/// CFBundleShortVersionString — the helper embeds its Info.plist via
-/// CREATE_INFOPLIST_SECTION_IN_BINARY — and fall back to the compiled-in
-/// constant only if the embedded value is somehow unavailable. Versions are
-/// bumped by hand in lockstep with the app; scripts/release_validation.sh
-/// fails the release if any copy drifts. This keeps the version reported over
-/// XPC (health check, diagnostics export) honest instead of frozen at whatever
-/// the macro last said.
 static NSString *helperVersionString(void) {
     NSString *bundleVersion = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     if ([bundleVersion isKindOfClass:[NSString class]] && bundleVersion.length > 0) {
@@ -68,8 +48,6 @@ static NSString *helperVersionString(void) {
 
 #pragma mark - Console User
 
-/// UID of the currently logged-in console (GUI) user, or (uid_t)-1 when no
-/// user owns the console session (login window, SSH-only boot).
 static uid_t consoleUserID(void) {
     uid_t uid = (uid_t)-1;
     gid_t gid = (gid_t)-1;
@@ -83,9 +61,6 @@ static uid_t consoleUserID(void) {
 
 #pragma mark - Code Signing Helpers
 
-/// Check if this binary is properly code signed (not ad-hoc). Every
-/// failure is logged with its status, because a helper that refuses to serve
-/// otherwise looks exactly like one launchd never started.
 static BOOL isProperlyCodeSigned(void) {
     SecCodeRef code = NULL;
     OSStatus status = SecCodeCopySelf(kSecCSDefaultFlags, &code);
@@ -94,7 +69,6 @@ static BOOL isProperlyCodeSigned(void) {
         return NO;
     }
 
-    // Check for valid signature (not ad-hoc)
     SecRequirementRef requirement = NULL;
     NSString *reqString = [NSString stringWithFormat:
         @"anchor apple generic and certificate leaf[subject.OU] = \"%@\"", TEAM_ID];
@@ -151,8 +125,6 @@ static BOOL isProperlyCodeSigned(void) {
 - (void)setAWDLEnabled:(BOOL)enable withReply:(void (^)(BOOL))reply {
     os_log(LOG, "setAWDLEnabled: %d", enable);
 
-    // Apply and confirm the interface state on this XPC worker. The monitor
-    // serializes this with route enforcement and only reports actual success.
     BOOL success = [self.monitor setAwdlEnabled:enable];
     if (!success) {
         os_log_error(LOG, "setAWDLEnabled failed: could not confirm requested state %d", enable);
@@ -209,10 +181,8 @@ static BOOL isProperlyCodeSigned(void) {
 - (void)scheduleExitWithReason:(NSString *)reason {
     os_log(LOG, "%{public}@, scheduling exit in %.1f seconds", reason, EXIT_GRACE_PERIOD_SECONDS);
 
-    // Cancel any existing timer
     [self cancelExitTimer];
 
-    // Create a new timer that allows reconnection within grace period
     exitTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
 
     __weak typeof(self) weakSelf = self;
@@ -223,11 +193,6 @@ static BOOL isProperlyCodeSigned(void) {
             exit(0);
         }
 
-        // Make the exit decision atomically with the connection count: the
-        // count check and the `isExiting` flip happen in one block on
-        // connectionCountQueue, and shouldAcceptNewConnection increments on
-        // the same queue synchronously — so a connection is either counted
-        // here (exit aborted) or rejected by the flag. No TOCTOU window.
         dispatch_async(connectionCountQueue, ^{
             if (activeConnectionCount > 0) {
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -237,16 +202,12 @@ static BOOL isProperlyCodeSigned(void) {
             }
             isExiting = YES;
 
-            // Return to main queue for the actual exit logic
             dispatch_async(dispatch_get_main_queue(), ^{
                 os_log(LOG, "Grace period expired, releasing AWDL and exiting");
 
-                // Stop blocking, then raise awdl0 only if this helper lowered
-                // it. The direct ioctl works even if the poll thread is dead.
                 [strongSelf.monitor invalidate];
                 [strongSelf.monitor restoreInterfaceIfLowered];
 
-                // Give a moment for cleanup, then exit
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
                     os_log(LOG, "PingWardenHelper exiting");
@@ -267,12 +228,6 @@ static BOOL isProperlyCodeSigned(void) {
 - (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)conn {
     os_log(LOG, "New XPC connection from PID %d (euid: %d)", conn.processIdentifier, conn.effectiveUserIdentifier);
 
-    // Defense-in-depth in addition to connectionCodeSigningRequirement.
-    // The signing requirement pins callers to this team's app and widget
-    // identifiers; this check confines them further to processes running in
-    // the logged-in console session (the menu bar app and its widget both
-    // qualify) or as root. A copy of the signed app launched by a different
-    // local account is rejected.
     uid_t callerEUID = conn.effectiveUserIdentifier;
     uid_t myEUID = geteuid();
     uid_t consoleUID = consoleUserID();
@@ -283,9 +238,6 @@ static BOOL isProperlyCodeSigned(void) {
         return NO;
     }
 
-    // Count the connection synchronously so the exit timer's atomic
-    // count-check/isExiting decision on the same serial queue can never
-    // miss it; reject outright if the exit decision was already made.
     __block BOOL acceptedForCounting = NO;
     dispatch_sync(connectionCountQueue, ^{
         if (isExiting) {
@@ -300,8 +252,6 @@ static BOOL isProperlyCodeSigned(void) {
         return NO;
     }
 
-    // Cancel pending exit if a new connection arrives. exitTimer is confined
-    // to the main queue; this delegate runs on the listener's queue.
     dispatch_async(dispatch_get_main_queue(), ^{
         [self cancelExitTimer];
     });
@@ -344,8 +294,6 @@ static BOOL isProperlyCodeSigned(void) {
 
 #pragma mark - Signal Handling
 
-/// Set up dispatch source for SIGTERM handling (async-signal-safe)
-/// This is the modern, safe approach for handling signals in dispatch-based apps
 static dispatch_source_t setupSignalHandler(PingWardenService *service) {
     // Block SIGTERM so we can handle it via dispatch
     signal(SIGTERM, SIG_IGN);
@@ -361,13 +309,10 @@ static dispatch_source_t setupSignalHandler(PingWardenService *service) {
         dispatch_source_set_event_handler(signalSource, ^{
             os_log(LOG, "Received SIGTERM via dispatch, performing graceful shutdown");
             if (service && service.monitor) {
-                // Stop blocking, then raise awdl0 only if this helper
-                // lowered it, even if the poll thread was already dead.
                 [service.monitor invalidate];
                 [service.monitor restoreInterfaceIfLowered];
             }
             os_log(LOG, "PingWardenHelper exiting due to SIGTERM");
-            // Give a moment for cleanup
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 exit(0);
@@ -381,12 +326,7 @@ static dispatch_source_t setupSignalHandler(PingWardenService *service) {
 
 #pragma mark - Refusing Service
 
-/// Stands in when the helper cannot serve safely. Exiting before check-in
-/// leaves a client's message queued while launchd respawns the helper under
-/// throttling, which looks exactly like a helper launchd never started.
-/// Checking in and rejecting every connection gives clients an immediate
-/// error instead, and the exit code keeps the failure visible in
-/// `launchctl print`.
+// Exiting before check-in leaves a client's message queued while launchd respawns the helper under throttling.
 @interface PingWardenRefusingDelegate : NSObject <NSXPCListenerDelegate>
 @property (copy) NSString *reason;
 @end
@@ -426,12 +366,10 @@ int main(int argc, const char * argv[]) {
         os_log(LOG, "PingWardenHelper v%{public}@ starting (%{public}s)",
                helperVersionString(), isSigned ? "signed" : "unsigned/ad-hoc");
 
-        // Initialize thread-safe queue for connection counting
         connectionCountQueue = dispatch_queue_create("com.amesvt.pingwarden.helper.connectionCount",
                                                      DISPATCH_QUEUE_SERIAL);
 
-        // Create XPC listener for our Mach service
-        // The service name must match the MachServices key in the plist
+        // The service name must match the MachServices key in the plist.
         NSXPCListener *listener = [[NSXPCListener alloc] initWithMachServiceName:@"com.amesvt.pingwarden.xpc"];
 
         if (!listener) {
@@ -440,15 +378,11 @@ int main(int argc, const char * argv[]) {
             return EXIT_FAILURE;
         }
 
-        // A root daemon must never downgrade to UID-only authorization,
-        // including in development. Xcode development builds signed by the
-        // same Team ID satisfy the requirement below.
+        // A root daemon must never downgrade to UID-only authorization.
         if (!isSigned) {
             runRefusingService(listener, @"helper code signature validation failed");
         }
 
-        // Admit only this team's app and widget. The console-user check in
-        // shouldAcceptNewConnection narrows callers further.
         NSString *requirement = [NSString stringWithFormat:
             @"anchor apple generic "
             @"and (identifier \"com.amesvt.pingwarden\" or identifier \"com.amesvt.pingwarden.widget\") "
@@ -460,22 +394,14 @@ int main(int argc, const char * argv[]) {
             runRefusingService(listener, @"connection signing requirements are unavailable");
         }
 
-        // Initialize the service. Monitor setup also restores awdl0 if an
-        // earlier helper died while holding it down.
         PingWardenService *service = [PingWardenService new];
         if (!service) {
             runRefusingService(listener, @"the AWDL monitor could not initialize");
         }
 
-        // Anchor the service and listener in immortal globals (see the
-        // declarations above for why ARC would otherwise be free to release
-        // them once dispatch_main() is entered).
         gService = service;
         gListener = listener;
 
-        // Handle SIGTERM before serving, so a stop request cannot arrive
-        // between activation and handler installation.
-        // The dispatch source is retained by GCD internally, so we don't need to keep a reference
         dispatch_source_t signalSource = setupSignalHandler(service);
         if (!signalSource) {
             os_log_error(LOG, "Failed to set up signal handler - graceful SIGTERM handling disabled");
@@ -487,15 +413,11 @@ int main(int argc, const char * argv[]) {
 
         os_log(LOG, "XPC listener activated on com.amesvt.pingwarden.xpc");
 
-        // A peer the signing requirement rejects never reaches the delegate,
-        // so no connection would ever schedule the idle exit and the helper
-        // would stay resident. Arm it now; the first accepted connection
-        // cancels it.
+        // A peer the signing requirement rejects never reaches the delegate, so arm the idle exit now.
         [service scheduleExitWithReason:@"Helper started"];
 
         os_log(LOG, "Entering run loop");
 
-        // Enter the main run loop - we'll exit when all connections are closed
         dispatch_main();
     }
 }

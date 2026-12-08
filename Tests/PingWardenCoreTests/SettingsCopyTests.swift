@@ -24,9 +24,6 @@ final class SystemSettingsCopyTests: XCTestCase {
         XCTAssertTrue(ProtectionFailureCopy.setupIncomplete.contains(SystemSettingsCopy.loginItemsPaneName))
     }
 
-    /// Apple's Login Items guide names the switch section Allow in the
-    /// Background on macOS 13 through 15 and App Background Activity on
-    /// macOS 26 and later.
     func testBackgroundSectionFollowsTheMacOS26Rename() {
         for version in [13, 14, 15] {
             XCTAssertEqual(SystemSettingsCopy.backgroundSectionName(osMajorVersion: version), "Allow in the Background")
@@ -78,7 +75,6 @@ final class LicenseCopyTests: XCTestCase {
         XCTAssertTrue(LicenseCopy.required(transitionEnded: true).hasPrefix("The transition period has ended."))
     }
 
-    /// The menu and Settings detect a license refusal by this word.
     func testLicenseMessagesMentionALicense() {
         for copy in [LicenseCopy.required, LicenseCopy.transitionEnded, LicenseCopy.revoked,
                      LicenseCopy.stayedOffAtLaunch(transitionEnded: true)] {
@@ -157,9 +153,6 @@ final class SettingsCopyStyleTests: XCTestCase {
     }
 }
 
-/// The Game Mode detector replaces its idle timer only when the interval
-/// for the next tick differs from the running one, so a quiet streak must
-/// change tier exactly once, at the threshold.
 final class GameModeIdleTierTests: XCTestCase {
     func testQuietStreakChangesTierOnce() {
         var current = GameModePollingPolicy.interval(isActive: false, idleStreakTicks: 0)

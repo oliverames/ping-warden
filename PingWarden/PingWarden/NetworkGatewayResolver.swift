@@ -1,11 +1,3 @@
-//
-//  NetworkGatewayResolver.swift
-//  PingWarden
-//
-//  Resolves the active default IPv4 gateway by shelling out to `route -n get
-//  default`. Used by the dashboard to offer "my router" as a ping target.
-//
-
 import Foundation
 
 enum NetworkGatewayResolver {
@@ -22,8 +14,7 @@ enum NetworkGatewayResolver {
         let data: Data
         do {
             try process.run()
-            // Read until EOF first; reversing the order risks deadlock if a
-            // subprocess writes more output than the pipe buffer can hold.
+            // Read until EOF before waiting, or a full pipe buffer deadlocks the subprocess.
             data = outputPipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
         } catch {

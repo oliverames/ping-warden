@@ -33,7 +33,6 @@ final class HelperRepairOfferTests: XCTestCase {
         _ = tracker.evaluate(state(), now: at(0))
         XCTAssertEqual(tracker.evaluate(state(nil), now: at(2)), .none)
         XCTAssertNil(tracker.episode)
-        // The next failure starts its own debounce.
         XCTAssertEqual(tracker.evaluate(state(), now: at(11)), .wait(Offer.debounce))
     }
 
@@ -44,9 +43,7 @@ final class HelperRepairOfferTests: XCTestCase {
         tracker.markOffered(problem: .notResponding, now: at(10))
         XCTAssertEqual(tracker.evaluate(state(), now: at(20)), .none)
         XCTAssertEqual(tracker.evaluate(state(), now: at(3_600)), .none, "no loop, however long it lasts")
-        // A change of problem within the episode is not a second offer.
         XCTAssertEqual(tracker.evaluate(state(.notApproved), now: at(3_700)), .none)
-        // Recovery ends the episode; a new failure is offered again.
         _ = tracker.evaluate(state(nil), now: at(3_800))
         _ = tracker.evaluate(state(), now: at(3_900))
         XCTAssertEqual(tracker.evaluate(state(), now: at(3_910)), .offer(.notResponding))
@@ -56,7 +53,6 @@ final class HelperRepairOfferTests: XCTestCase {
         var tracker = Offer.Tracker()
         _ = tracker.evaluate(state(), now: at(0))
         XCTAssertEqual(tracker.evaluate(state(), now: at(10)), .offer(.notResponding))
-        // The app could not show it (a game in front): not marked offered.
         XCTAssertEqual(tracker.evaluate(state(), now: at(60)), .offer(.notResponding))
     }
 
@@ -72,8 +68,6 @@ final class HelperRepairOfferTests: XCTestCase {
         var tracker = Offer.Tracker()
         XCTAssertEqual(tracker.evaluate(state(needed: false), now: at(0)), .none)
         XCTAssertEqual(tracker.evaluate(state(needed: false), now: at(100)), .none)
-        // Once protection is needed again (for example the toggle is
-        // turned on), a problem that has lasted is offered at once.
         XCTAssertEqual(tracker.evaluate(state(), now: at(101)), .offer(.notResponding))
     }
 
@@ -86,11 +80,8 @@ final class HelperRepairOfferTests: XCTestCase {
 
     func testAPersonsOwnRepairCountsAsTheOffer() {
         var tracker = Offer.Tracker()
-        // Repair ran and the helper is still silent: the episode opens as
-        // already offered.
         tracker.markOffered(problem: .notResponding, now: at(0))
         XCTAssertEqual(tracker.evaluate(state(), now: at(60)), .none)
-        // Repair that fixed it ends the episode.
         tracker.markOffered(problem: nil, now: at(61))
         XCTAssertNil(tracker.episode)
     }

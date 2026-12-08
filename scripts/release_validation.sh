@@ -1,8 +1,5 @@
 #!/bin/bash
-# Shared validation for Ping Warden release artifacts.
-#
-# This file is sourced by notarize.sh and release.sh. The caller must enable
-# strict shell handling before invoking these functions.
+# Sourced by notarize.sh and release.sh; the caller enables strict shell handling.
 
 PING_WARDEN_BUNDLE_ID="com.amesvt.pingwarden"
 PING_WARDEN_WIDGET_BUNDLE_ID="com.amesvt.pingwarden.widget"
@@ -44,8 +41,6 @@ validate_numeric_bundle_version() {
     fi
 }
 
-# Sentry's SDK uses the app's metadata, not the release filename (which may
-# carry a beta suffix). Keep publication attached to those exact event IDs.
 sentry_release_for_app() {
     local info_plist="$1/Contents/Info.plist"
     local bundle_id marketing_version build_version
@@ -143,9 +138,7 @@ validate_signed_component() {
     esac
 }
 
-# Validate the signed payload, not just the source entitlement file. A widget
-# without App Sandbox is rejected by PlugInKit. The one Mach lookup exception
-# preserves access to existing helper registrations without broadening access.
+# A widget without App Sandbox is rejected by PlugInKit.
 validate_widget_entitlements() {
     printf '%s\n' "$1" | python3 -c '
 import plistlib
@@ -177,8 +170,7 @@ except (ValueError, TypeError, plistlib.InvalidFileException) as error:
 validate_widget_signature_entitlements() {
     local widget_path="$1"
     local architecture entitlements
-    # Displaying a signature defaults to the host architecture. Verify both
-    # slices so an Intel-only entitlement regression cannot pass on Apple silicon.
+    # Displaying a signature defaults to the host architecture; verify both slices.
     for architecture in arm64 x86_64; do
         if ! entitlements="$(codesign -d --arch "$architecture" --entitlements :- "$widget_path" 2>/dev/null)"; then
             release_validation_error "cannot read $architecture widget entitlements"
@@ -309,12 +301,7 @@ validate_app_artifact() {
     validate_universal_binary "$helper_path" "privileged helper" || return 1
     validate_universal_binary "$app_path/Contents/PlugIns/PingWardenWidget.appex/Contents/MacOS/$widget_executable" "Control Center widget" || return 1
 
-    # The helper embeds its Info.plist in the binary
-    # (CREATE_INFOPLIST_SECTION_IN_BINARY), so its version lives outside the
-    # plists checked above. Extract the section and pin both version keys to
-    # the app's so a hand-edited bump cannot ship half-applied. segedit only
-    # operates on thin Mach-O files, so isolate the arm64 slice first when
-    # the artifact is a universal binary.
+    # segedit only operates on thin Mach-O files, so isolate the arm64 slice first.
     local helper_plist_extract="${TMPDIR:-/tmp}/pingwarden_helper_info.$$.plist"
     local helper_thin="${TMPDIR:-/tmp}/pingwarden_helper_arm64.$$.bin"
     local helper_for_extraction="$helper_path"
@@ -362,14 +349,7 @@ validate_notarized_app() {
     fi
 }
 
-# Detach a read-only validation volume with a bounded, ordinary retry.
-# A volume can stay briefly busy after validation while a system service still
-# holds it, so retry a normal detach a few times. Never use -force: a persistent
-# hold is reported with recovery steps instead. The attempt count and delay can
-# be overridden through RELEASE_VALIDATION_DETACH_ATTEMPTS and
-# RELEASE_VALIDATION_DETACH_DELAY (tests use a zero delay). An override that is
-# not a whole number (or an attempt count below 1) falls back to the default
-# with a warning, so a typo can never turn the retry into an endless loop.
+# Never -force: a persistent hold is reported with recovery steps instead.
 detach_validation_volume() {
     local target="$1"
     local attempts="${RELEASE_VALIDATION_DETACH_ATTEMPTS:-5}"
@@ -397,9 +377,7 @@ detach_validation_volume() {
         if output="$(hdiutil detach "$target" 2>&1)"; then
             return 0
         fi
-        # A busy detach can still finish a moment later. Once the mount point
-        # is gone the volume is detached, so later retries would only fail
-        # with "No such file or directory".
+        # Once the mount point is gone the volume is detached.
         if [ ! -d "$target" ]; then
             return 0
         fi
@@ -446,8 +424,7 @@ validate_dmg_artifact() {
         return 1
     }
     mount_point="$(printf '%s\n' "$attach_output" | awk '/^\/dev\// { path=$0; sub(/^\/dev\/[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, "", path); if (path ~ /^\//) print path }' | tail -1)"
-    # The first /dev entry is the attached image's whole-disk device. It lets the
-    # image be detached even when no usable mount point could be parsed.
+    # The first /dev entry is the attached image's whole-disk device.
     device="$(printf '%s\n' "$attach_output" | awk '/^\/dev\// { print $1; exit }')"
 
     result=0
@@ -467,8 +444,6 @@ validate_dmg_artifact() {
         result=1
     fi
 
-    # Detach on every path after the validation outcome is reported, so a
-    # cleanup problem is an additional error and never masks the real result.
     if [ -z "$detach_target" ]; then
         release_validation_error "could not identify the attached device for $dmg_path; find it with 'hdiutil info' and eject it with diskutil"
         [ "$result" != "0" ] || result=1
@@ -478,17 +453,7 @@ validate_dmg_artifact() {
     return "$result"
 }
 
-# Stop a release whose local appcasts predate the feeds already published on
-# gh-pages. release.sh rebuilds both feeds from the repo-root copies and
-# pushes them over gh-pages, so a branch cut before the previous release's
-# appcast commit merged would silently delete that release from the live
-# feed. On 2026-10-13 a 4.3.4-beta.1 run from such a branch removed 4.3.3 from
-# the stable feed until it was restored by hand.
-#
 # Usage: verify_local_appcasts_cover_published REPO_ROOT [REMOTE]
-# Every item in REMOTE/gh-pages:appcast.xml must exist in REPO_ROOT/appcast.xml,
-# and likewise for appcast-beta.xml, keyed by sparkle:shortVersionString (the
-# key update_appcast.py's replace_items uses). Extra local items are fine.
 verify_local_appcasts_cover_published() {
     local repo_root="$1"
     local remote="${2:-origin}"
@@ -503,8 +468,6 @@ verify_local_appcasts_cover_published() {
     work="$(mktemp -d -t pingwarden-published-feeds.XXXXXX)"
     for feed in appcast.xml appcast-beta.xml; do
         if ! git -C "$repo_root" show "$remote/gh-pages:$feed" > "$work/$feed" 2>/dev/null; then
-            # Nothing is published under this name yet, so nothing can be
-            # lost; update_appcast.py treats the absent file as an empty feed.
             rm -f "$work/$feed"
         fi
     done

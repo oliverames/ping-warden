@@ -51,8 +51,6 @@ def prepare(destination, license_state="paid"):
     scripts.mkdir()
     shutil.copy2(repo / "scripts/release_validation.sh", scripts)
 
-    # Include product-name storage paths, launchd filenames, signature
-    # requirements, notifications, App Groups, and the helper's crash marker.
     for path in destination.rglob("*"):
         if path.is_file() and path.suffix in {
             ".swift", ".m", ".h", ".plist", ".entitlements", ".pbxproj", ".sh", ".xcscheme"
@@ -68,7 +66,6 @@ def prepare(destination, license_state="paid"):
     initial_state = {
         "paid": "cachedLicenseValid: true, lastVerifiedAt: now, grandfatherDeadline: nil",
         "transition": "cachedLicenseValid: false, lastVerifiedAt: nil, grandfatherDeadline: now.addingTimeInterval(21 * 86400)",
-        # No license and no transition window, so setup shows its license step.
         "unlicensed": "cachedLicenseValid: false, lastVerifiedAt: nil, grandfatherDeadline: nil",
     }[license_state]
     replace_body(license_source, "private init()", '''        defaults = Self.sharedDefaults()
@@ -96,7 +93,6 @@ def prepare(destination, license_state="paid"):
             userDriverDelegate: nil
         )''', "updaterController = nil // Isolated fixture: never starts Sparkle.")
 
-    # The public widget title must be distinguishable in the Control Gallery.
     widget = project / "PingWardenWidget/PingWardenWidget.swift"
     widget.write_text(widget.read_text().replace('"Ping Protection"', '"Ping Protection 92 Test"'))
 

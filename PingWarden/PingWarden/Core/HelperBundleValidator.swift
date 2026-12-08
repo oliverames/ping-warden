@@ -1,12 +1,3 @@
-//
-//  HelperBundleValidator.swift
-//  PingWarden
-//
-//  Validates that the helper daemon binary and plist are correctly bundled
-//  in the app's `Contents/`. Pure-Foundation so it can be exercised by the
-//  standalone test target.
-//
-
 import Foundation
 
 enum HelperBundleValidator {
@@ -16,7 +7,6 @@ enum HelperBundleValidator {
         case plistMissing(path: String)
         case binaryNotExecutable(path: String)
 
-        /// User-facing message; matches the strings the app previously surfaced.
         var userMessage: String {
             switch self {
             case .unsuitableLocation:
@@ -35,7 +25,6 @@ enum HelperBundleValidator {
             return "Ping Warden Needs to Be Reinstalled"
         }
 
-        /// Diagnostic path useful for log lines.
         var path: String {
             switch self {
             case .unsuitableLocation(let path),
@@ -47,16 +36,12 @@ enum HelperBundleValidator {
         }
     }
 
-    /// Validate a candidate app bundle. The default `fileManager` lets tests
-    /// inject a stub if they need to; production callers pass nothing.
     static func validate(
         appBundlePath: String,
         helperPlistName: String,
         homeDirectory: String = NSHomeDirectory(),
         fileManager: FileManager = .default
     ) -> ValidationFailure? {
-        // Daemons cannot prompt for access to these protected user folders.
-        // Resolve symlinks so moving a link does not look like moving the app.
         let bundleURL = URL(fileURLWithPath: appBundlePath).standardizedFileURL.resolvingSymlinksInPath()
         let home = URL(fileURLWithPath: homeDirectory).standardizedFileURL.resolvingSymlinksInPath()
         let protectedFolders = ["Downloads", "Desktop", "Documents"]

@@ -1,12 +1,3 @@
-//
-//  InterfaceVisibilityPolicyTests.swift
-//  PingWardenCoreTests
-//
-//  XCTest suite for InterfaceVisibilityPolicy: how saved preferences
-//  resolve to an interface mode, which icons each mode shows, and when a
-//  launch must open Settings so the app stays reachable.
-//
-
 import Foundation
 import XCTest
 @testable import PingWardenCore
@@ -22,7 +13,6 @@ final class InterfaceVisibilityPolicyTests: XCTestCase {
     }
 
     func testLegacyHideMenuBarIconIsKeptWithoutTheNewKey() {
-        // A 4.2.1 user who chose Hide Menu Bar Icon has only the old key.
         XCTAssertEqual(Policy.mode(controlCenterOnlySaved: false, legacyHideMenuBarIconSaved: true), .hideMenuBarIcon)
     }
 
@@ -32,7 +22,6 @@ final class InterfaceVisibilityPolicyTests: XCTestCase {
     }
 
     func testNewKeyNameDiffersFromTheLegacyKey() {
-        // Reusing the legacy key would silently change what 4.2.1 users chose.
         XCTAssertEqual(Policy.controlCenterOnlyPreferenceKey, "ControlCenterOnlyEnabled")
         XCTAssertNotEqual(Policy.controlCenterOnlyPreferenceKey, "ControlCenterWidgetEnabled")
     }
@@ -60,7 +49,6 @@ final class InterfaceVisibilityPolicyTests: XCTestCase {
     }
 
     func testLegacyModeKeepsTheDockIconWhateverThePreference() {
-        // The 4.2.1 lockout guard: no menu bar icon means the Dock icon stays.
         XCTAssertTrue(Policy.isDockIconShown(mode: .hideMenuBarIcon, showDockIconPreference: true, controlCenterAvailable: true))
         XCTAssertTrue(Policy.isDockIconShown(mode: .hideMenuBarIcon, showDockIconPreference: false, controlCenterAvailable: true))
         XCTAssertEqual(Policy.dockIconOverride(mode: .hideMenuBarIcon, controlCenterAvailable: true), true)
@@ -81,7 +69,6 @@ final class InterfaceVisibilityPolicyTests: XCTestCase {
     }
 
     func testEveryModeLeavesAVisibleEntryPointOrOpensSettings() {
-        // Lockout check: with no icon at all, a direct launch must open Settings.
         for mode in [InterfaceVisibilityMode.menuBarIcon, .hideMenuBarIcon, .controlCenterOnly] {
             for preference in [true, false] {
                 for available in [true, false] {
@@ -122,8 +109,6 @@ final class InterfaceVisibilityPolicyTests: XCTestCase {
     }
 
     func testRecordedReasonSilencesADirectLaunch() {
-        // A later source, such as a Control Center intent that launches the
-        // app without the argument (#92), marks the launch after the fact.
         var state = LaunchReasonState(signals: LaunchSignals())
         XCTAssertEqual(state.reason, .direct)
         state.record(.controlCenter)
@@ -141,7 +126,6 @@ final class InterfaceVisibilityPolicyTests: XCTestCase {
         XCTAssertFalse(Policy.isUpdateRelaunchMarkerFresh(markedAt: nil, now: now))
         XCTAssertTrue(Policy.isUpdateRelaunchMarkerFresh(markedAt: now.addingTimeInterval(-5), now: now))
         XCTAssertFalse(Policy.isUpdateRelaunchMarkerFresh(markedAt: now.addingTimeInterval(-900), now: now))
-        // A clock that moved backwards must not make the marker last forever.
         XCTAssertFalse(Policy.isUpdateRelaunchMarkerFresh(markedAt: now.addingTimeInterval(60), now: now))
     }
 
@@ -177,7 +161,6 @@ final class InterfaceVisibilityPolicyTests: XCTestCase {
     }
 
     func testLegacyAndDefaultModesNeverForceSettings() {
-        // Both keep an icon, so a direct launch behaves as it did in 4.2.1.
         XCTAssertFalse(opensSettings(mode: .hideMenuBarIcon))
         XCTAssertFalse(opensSettings(mode: .hideMenuBarIcon, dockPreference: true))
         XCTAssertFalse(opensSettings(mode: .menuBarIcon))
@@ -243,8 +226,6 @@ final class InterfaceVisibilityPolicyTests: XCTestCase {
     // MARK: - Widget parity
 
     func testWidgetUsesSharedLaunchHandoff() throws {
-        // Both targets compile the same handoff implementation. Ensure the
-        // sandboxed caller does not regress to ignored launch arguments.
         let widgetSource = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()

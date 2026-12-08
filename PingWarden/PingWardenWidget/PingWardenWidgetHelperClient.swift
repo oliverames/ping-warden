@@ -85,8 +85,7 @@ private final class WidgetXPCRequest: @unchecked Sendable {
             lock.unlock()
         }
 
-        // The helper API controls whether AWDL itself is enabled. Ping
-        // Protection has the inverse meaning: protection on means AWDL off.
+        // The helper API controls AWDL itself; protection on means AWDL off.
         proxy.setAWDLEnabled(!protectionEnabled) { [weak self] success in
             self?.finish(success ? .success(()) : .failure(AWDLError.monitoringFailed))
         }

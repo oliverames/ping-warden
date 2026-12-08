@@ -1,11 +1,3 @@
-//
-//  SessionRecapOutcome.swift
-//  PingWarden
-//
-//  One overall grade for a latency session recap, so its header can say at a
-//  glance whether the session went well.
-//
-
 import Foundation
 
 enum SessionRecapOutcome: Equatable {
@@ -14,11 +6,6 @@ enum SessionRecapOutcome: Equatable {
     case fair
     case poor
 
-    /// Grades a session by its median latency and probe failures, using the
-    /// same bands as the Dashboard's colors: under 50 ms is good, under
-    /// 100 ms is fair. Cloud gaming tolerates almost no loss, so 1% of
-    /// probes failing already makes a session fair and 5% makes it poor.
-    /// The worse of the two measures wins.
     static func evaluate(
         successfulSampleCount: Int,
         medianLatencyMs: Double,

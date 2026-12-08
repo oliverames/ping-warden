@@ -4,34 +4,20 @@
 import SwiftUI
 import ServiceManagement
 
-/// Opens the setup window from SwiftUI surfaces (Dashboard, Settings) that
-/// cannot reach the app delegate. The delegate installs the handler.
 @MainActor
 enum OnboardingPresenter {
     static var handler: ((OnboardingMode) -> Void)?
-    /// Installed by the delegate; see `licenseActivated()`.
     static var licenseActivationHandler: (() -> Void)?
 
     static func present(_ mode: OnboardingMode) {
         handler?(mode)
     }
 
-    /// A license was just activated outside the setup window (Settings →
-    /// License, which the Dashboard unlock card opens). Protection turns on
-    /// when the helper is ready; otherwise setup continues at the idle
-    /// Approve step, or Repair runs for an approved helper that stopped
-    /// answering (`LicenseActivationFollowUp`). The setup window's own
-    /// license step continues by itself and never calls this, so the
-    /// window cannot open twice.
     static func licenseActivated() {
         licenseActivationHandler?()
     }
 }
 
-/// Runs the setup window: step navigation, the license field, and the
-/// Approve step's live state. Step and approval decisions come from
-/// `OnboardingNavigator` and `HelperApprovalTracker` in Core; this class
-/// feeds them the live registration status and performs the actions.
 @MainActor
 final class OnboardingModel: ObservableObject {
     struct Actions {
@@ -45,30 +31,19 @@ final class OnboardingModel: ObservableObject {
     @Published var licenseKey = ""
     @Published private(set) var licenseMessage: String?
     @Published private(set) var licenseMessageIsError = false
-    /// The coordinator's final word on a Repair, shown on Done or on the
-    /// failure screen.
     @Published private(set) var repairReport: HelperTestReport?
     @Published private(set) var protectionOnAtDone = false
     @Published var showsHelperInfo = false
     @Published var showsProtectionIllustration = false
-    /// Set when this Repair follows a license the person just activated:
-    /// a successful Repair then turns protection on, instead of only
-    /// restoring the saved choice as Repair otherwise does. Cleared when
-    /// the window switches to another entry point.
     var turnsProtectionOnWhenRepaired = false
 
     var actions: Actions
     private var pollTimer: Timer?
     private var chartTimer: Timer?
-    /// A registration or repair the window started is still running. A
-    /// second press joins it instead of starting another.
     private var operationInFlight = false
     private let isPreview: Bool
-    /// A preview's fixed license state; nil follows the live license.
     private let previewCanEnableProtection: Bool?
 
-    /// Whether protection can be turned on: a valid license or an active
-    /// transition. Views observe `LicenseManager` for changes.
     var canEnableProtection: Bool {
         previewCanEnableProtection ?? LicenseManager.shared.canEnableProtection
     }
@@ -85,8 +60,6 @@ final class OnboardingModel: ObservableObject {
         stepDidChange()
     }
 
-    /// A model that shows one fixed state and performs nothing, for
-    /// previews and screenshots.
     init(preview mode: OnboardingMode, step: OnboardingStep, tracker: HelperApprovalTracker,
          canEnableProtection: Bool, protectionOn: Bool = false, repairReport: HelperTestReport? = nil) {
         self.actions = Actions()
@@ -100,8 +73,6 @@ final class OnboardingModel: ObservableObject {
         self.repairReport = repairReport
     }
 
-    /// Switch an open window to another entry point, such as Repair while
-    /// the introduction is showing.
     func restart(mode: OnboardingMode) {
         guard !isPreview else { return }
         stopTimers()
@@ -114,9 +85,6 @@ final class OnboardingModel: ObservableObject {
         stepDidChange()
     }
 
-    /// Switch to Repair after a license was activated while Repair's check
-    /// found a helper that must be approved again. Repair then ends with
-    /// protection on.
     func showRepairAfterLicense() {
         guard !isPreview else { return }
         if mode != .repair {
@@ -125,10 +93,6 @@ final class OnboardingModel: ObservableObject {
         turnsProtectionOnWhenRepaired = true
     }
 
-    /// Show the idle Approve step after a license arrived from Settings
-    /// while this window was on another screen. Finish Setup with a license
-    /// starts at approval, and nothing is asked of macOS until Approve
-    /// Helper is clicked.
     func showApprovalAfterLicense() {
         guard !isPreview, mode != .repair, step != .approve else { return }
         restart(mode: .finishSetup)
@@ -146,7 +110,6 @@ final class OnboardingModel: ObservableObject {
         stepDidChange()
     }
 
-    /// Back retraces the screens shown; with nowhere to go, it closes.
     func backTapped() {
         guard !isPreview else { return }
         if navigator.canGoBack {
@@ -189,7 +152,6 @@ final class OnboardingModel: ObservableObject {
         chartTimer = nil
         switch step {
         case .approve:
-            // Approval only follows a license or an active transition.
             if navigator.requireLicenseForApproval(canEnableProtection: LicenseManager.shared.canEnableProtection) {
                 stepDidChange()
                 return
@@ -198,7 +160,6 @@ final class OnboardingModel: ObservableObject {
         case .protection:
             stopPolling()
             showsProtectionIllustration = false
-            // Show the comparison on its own once, after a moment to read.
             chartTimer = Timer.scheduledTimer(withTimeInterval: 2.6, repeats: false) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.step == .protection else { return }
@@ -219,8 +180,6 @@ final class OnboardingModel: ObservableObject {
             tracker = Self.freshTracker(mode: mode)
         }
         startPolling()
-        // An already enabled helper needs no approval: confirm it answers
-        // and finish.
         if tracker.confirmsOnEntry {
             runRegistration(rebuild: false)
         }
@@ -233,8 +192,6 @@ final class OnboardingModel: ObservableObject {
             beginApproval()
         case .openSystemSettings:
             if tracker.phase == .ready {
-                // An earlier request is pending; resuming it opens Login
-                // Items at once and watches for the switch.
                 beginApproval()
             } else {
                 SMAppService.openSystemSettingsLoginItems()
@@ -268,9 +225,6 @@ final class OnboardingModel: ObservableObject {
         runRegistration(rebuild: true)
     }
 
-    /// `rebuild` is false when approval already happened (an enabled
-    /// helper on entry, or a late approval): then only the helper's reply
-    /// is confirmed, and an answering registration is never torn down.
     private func runRegistration(rebuild: Bool) {
         guard !operationInFlight else { return }
         operationInFlight = true
@@ -284,9 +238,6 @@ final class OnboardingModel: ObservableObject {
                 await handleRepairReport(report)
             }
         } else {
-            // Covers a first registration, an earlier pending request, and
-            // a registration that exists but never answers, and succeeds
-            // only on a helper reply.
             PingWardenMonitor.shared.repairHelperRegistration(presentsErrors: false) { [weak self] registered in
                 Task { @MainActor in
                     await self?.finishSetup(registered: registered)
@@ -297,8 +248,6 @@ final class OnboardingModel: ObservableObject {
 
     private func finishSetup(registered: Bool) async {
         if registered {
-            // Setup is complete without a license too; only the protection
-            // toggle is gated, so an unlicensed setup leaves it off.
             if LicenseManager.shared.canEnableProtection {
                 _ = await ProtectionExperienceCoordinator.shared.setPersistentProtection(true)
             }
@@ -321,9 +270,6 @@ final class OnboardingModel: ObservableObject {
         var report = report
         if report.title == RepairResultCopy.successTitle,
            mode == .repair, turnsProtectionOnWhenRepaired {
-            // This Repair followed a license activation, which is meant to
-            // end with protection on. Repair itself restored the saved
-            // choice; turn protection on through the toggle's own path.
             turnsProtectionOnWhenRepaired = false
             let decision = await ProtectionExperienceCoordinator.shared.turnOnProtectionAfterLicenseActivation()
             if decision == .turnOn {
@@ -337,7 +283,6 @@ final class OnboardingModel: ObservableObject {
         }
         if report.title == RepairResultCopy.failureTitle {
             if Self.liveStatus() == .enabled {
-                // Approved, but the helper still does not answer.
                 repairReport = report
                 stopPolling()
                 navigator.show(.repairFailed)
@@ -371,8 +316,6 @@ final class OnboardingModel: ObservableObject {
 
     private func startPolling() {
         guard pollTimer == nil else { return }
-        // The monitor reads the registration once a second while it waits;
-        // this reads the same cached value at the same pace.
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pollStatus() }
         }
@@ -404,10 +347,6 @@ final class OnboardingModel: ObservableObject {
                 licenseMessageIsError = false
                 if licenseKey == key { licenseKey = "" }
                 guard step == .license, mode != .repair else { return }
-                // A valid key continues straight into helper approval, and
-                // setup turns protection on when approval finishes. An
-                // approved helper that stopped answering goes through
-                // Repair's check instead.
                 PingWardenMonitor.shared.refreshHelperStatus()
                 let followUp = LicenseActivationFollowUp.decide(
                     canEnableProtection: LicenseManager.shared.canEnableProtection,
@@ -427,17 +366,10 @@ final class OnboardingModel: ObservableObject {
         }
     }
 
-    /// Repair's check, run in place after a license was activated on the
-    /// license step while the approved helper was not answering. A helper
-    /// that must be approved again switches this window to Repair, which
-    /// waits for Approve Helper and ends with protection on. One that
-    /// answers after all continues to approval, which confirms it, turns
-    /// protection on, and shows Done.
     private func repairAfterLicense() async {
         licenseMessage = "License verified. Checking Ping Warden's helper…"
         licenseMessageIsError = false
         let check = await ProtectionExperienceCoordinator.shared.checkHelperForRepair()
-        // The person may have moved on, or the app may be quitting.
         guard !ProtectionExperienceCoordinator.shared.isTerminating,
               step == .license, mode != .repair else { return }
         licenseMessage = "License verified. Ping Protection is available."
@@ -454,8 +386,6 @@ final class OnboardingModel: ObservableObject {
 
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    /// Repair reaches this step only after the helper failed to answer, so
-    /// an Enabled status there is a registration to rebuild, not approval.
     private static func freshTracker(mode: OnboardingMode) -> HelperApprovalTracker {
         HelperApprovalTracker(status: liveStatus(), needsNewRegistration: mode == .repair)
     }

@@ -1,11 +1,3 @@
-//
-//  RollingHistory.swift
-//  PingWarden
-//
-//  An append-optimized history buffer that advances a logical head instead
-//  of shifting the entire array for every expired telemetry sample.
-//
-
 import Foundation
 
 struct RollingHistory<Element> {

@@ -1,22 +1,3 @@
-//
-//  TCPProbe.swift
-//  PingWarden
-//
-//  Lightweight TCP connect latency probe used by dashboard and monitoring.
-//
-//  Pure POSIX sockets (no Network.framework) so the same source compiles on
-//  macOS and Linux — the SwiftPM test target exercises it on both. The
-//  connect wait uses poll(2) rather than select(2): poll is portable, has no
-//  FD_SETSIZE ceiling, and needs no fd_set bit manipulation.
-//
-//  Measurement semantics: the reported latency is the TCP handshake time of
-//  the successful attempt ONLY. DNS resolution time and failed connect
-//  attempts (e.g. an unroutable IPv6 address tried before the working IPv4
-//  one) are excluded — including them used to report a ~1010 ms "successful
-//  ping" on dual-stack hostnames, poisoning averages, jitter, spike events,
-//  and auto-select rankings.
-//
-
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -25,8 +6,6 @@ import Glibc
 #endif
 
 enum TCPProbe {
-    /// A resolved socket address, copied out of the addrinfo list so it can
-    /// outlive freeaddrinfo() and cross the resolver-thread boundary.
     private struct ResolvedAddress {
         let family: Int32
         let socktype: Int32
@@ -66,8 +45,7 @@ enum TCPProbe {
     private static let addressCacheTTL: TimeInterval = 5 * 60
     private static let addressCacheLimit = 128
 
-    /// Measure TCP connect latency in milliseconds. Returns nil on failure
-    /// (resolution failure/timeout, or no address accepted the connection).
+    // Latency in milliseconds; nil on failure.
     static func measureLatency(
         host: String,
         port: UInt16,
@@ -109,15 +87,6 @@ enum TCPProbe {
 
     // MARK: - Resolution
 
-    /// getaddrinfo has no timeout of its own — an unresponsive resolver can
-    /// block for ~30 s, which used to freeze the entire probe pipeline (the
-    /// serial probe queue skipped every subsequent tick behind the hung
-    /// call). IP-literal hosts (all the default targets: public DNS servers,
-    /// the local gateway, discovered GFN endpoints) can never hit the
-    /// resolver, so they resolve inline; only real hostnames pay for the
-    /// deadline-bounded detached thread — off the 2-second probe hot path.
-    /// On timeout the probe reports failure and the orphaned thread finishes
-    /// on its own.
     private static func resolveAddresses(
         host: String,
         port: UInt16,
@@ -142,9 +111,6 @@ enum TCPProbe {
         let thread = Thread {
             let resolved = resolveAddressesBlocking(host: host, port: port, numericOnly: false)
             box.addresses = resolved
-            // Cache from the resolver thread. A lookup that outlives this
-            // probe's deadline still warms the cache, so the next probe finds
-            // the addresses instead of starting another slow lookup.
             if let resolved, !resolved.isEmpty {
                 cacheAddresses(resolved, for: cacheKey)
             }
@@ -216,9 +182,7 @@ enum TCPProbe {
     }
 
     private static func resolveAddressesBlocking(host: String, port: UInt16, numericOnly: Bool) -> [ResolvedAddress]? {
-        // Build hints via memberwise-zero init and explicit field assignment:
-        // the addrinfo struct declares its members in a different order on
-        // Darwin and Glibc, so a positional initializer is not portable.
+        // addrinfo declares its members in a different order on Darwin and Glibc, so assign fields by name.
         var hints = addrinfo()
         hints.ai_flags = numericOnly ? (AI_NUMERICSERV | AI_NUMERICHOST) : AI_NUMERICSERV
         hints.ai_family = AF_UNSPEC
@@ -232,9 +196,7 @@ enum TCPProbe {
         var result: UnsafeMutablePointer<addrinfo>?
         let status = getaddrinfo(host, String(port), &hints, &result)
 
-        // Per POSIX, the contents of `result` are unspecified when
-        // getaddrinfo() fails, so freeaddrinfo() must not be called on it.
-        // On success the manpage guarantees a non-nil linked list.
+        // Per POSIX, `result` is unspecified when getaddrinfo() fails, so freeaddrinfo() must not be called on it.
         guard status == 0, let resolved = result else {
             return nil
         }
@@ -260,8 +222,6 @@ enum TCPProbe {
 
     // MARK: - Connect
 
-    /// Attempt one address; returns the handshake latency in milliseconds on
-    /// success, nil on failure/timeout.
     private static func connectSingle(
         _ resolved: ResolvedAddress,
         deadline: DispatchTime,
@@ -293,8 +253,6 @@ enum TCPProbe {
             return nil
         }
 
-        // Wait for the socket to become writable (connect finished or failed),
-        // retrying on EINTR without extending the overall deadline.
         var pollFD = pollfd(fd: socketFD, events: Int16(POLLOUT), revents: 0)
         while true {
             guard cancellationToken?.isCancelled != true else { return nil }
@@ -327,11 +285,6 @@ enum TCPProbe {
         return elapsedMs(since: startTime)
     }
 
-    /// How long one `poll` call may wait. Short slices make cancellation
-    /// observable without extending the single end-to-end deadline shared by
-    /// DNS and every address. Without a token nothing can cancel, so one wait
-    /// for the whole remainder avoids waking ten times during a probe that
-    /// times out.
     static func pollSliceMilliseconds(remaining: Int32, isCancellable: Bool) -> Int32 {
         isCancellable ? min(remaining, 100) : remaining
     }
@@ -349,8 +302,7 @@ enum TCPProbe {
         return Int32(min(roundedMilliseconds, UInt64(Int32.max)))
     }
 
-    /// Platform-qualified connect(2). The enum's own `connect(host:port:)`
-    /// shadows the libc symbol, so the call must be disambiguated per platform.
+    // The enum's own `connect(host:port:)` shadows the libc symbol.
     private static func systemConnect(
         _ fd: Int32,
         _ addr: UnsafePointer<sockaddr>?,

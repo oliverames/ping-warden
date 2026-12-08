@@ -1,10 +1,5 @@
 setvbuf(stdout, nil, _IONBF, 0)
-// Each block names the review finding it guards. Every block failed against
-// the coordinator and monitor at ed60850 and passes with the fixes.
 
-// B1: Off reaches the helper even when an earlier reading said awdl0 was up.
-// A relaunch after a crash can leave the helper enforcing while one
-// interface sample catches the instant macOS re-raised awdl0.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.lastKnownState = "down"
@@ -18,8 +13,6 @@ do {
     check(first.withValue { $0 } == true, "B1: an answered stop reports success")
     check(PingWardenPreferences.shared.lastKnownState == "up", "B1: the helper's reply records awdl0 up")
 
-    // lastKnownState is now "up"; it must not become authority to skip the
-    // helper on the next Off.
     HarnessInterface.flagsLine = downLine
     let second = launch { await coordinator.setPersistentProtection(false) }
     let secondConnection = awaitConnection()
@@ -30,14 +23,11 @@ do {
     spin(until: { second.withValue { $0 } != nil }, timeout: 2)
 }
 
-// B1 (B-T5): after the app's own echo, an Off still stops a helper that
-// might be enforcing.
 do {
     MainActor.assumeIsolated { resetAll() }
     let connection = MainActor.assumeIsolated { turnOnThroughCoordinator() }
     let echo = launchVoid { await coordinator.handleExternallyAppliedProtectionState(true) }
     spin(until: { echo.withValue { $0 } }, timeout: 1)
-    // The helper's isAWDLEnabled can report the instant macOS re-raised awdl0.
     if !connection.helper.states.isEmpty { connection.helper.states.removeFirst()(true) }
     spin()
     check(monitor.isMonitoringActive, "B4: the app's own echo must not demote confirmed protection")
@@ -53,9 +43,6 @@ do {
     spin(until: { off.withValue { $0 } != nil }, timeout: 2)
 }
 
-// B1: a helper that refuses the connection, nothing requested, awdl0 up.
-// Off succeeds quietly and records the safe state. The XPC error completes
-// the stop at once instead of after the five-second deadline.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -80,7 +67,6 @@ do {
     check(NSAlert.messages.count == alerts, "B1: the quiet success raises no alert")
 }
 
-// B1: the same silent helper, with the timeout rather than an XPC error.
 do {
     MainActor.assumeIsolated { resetAll() }
     monitor.harnessCommandTimeout(1.0)
@@ -95,8 +81,6 @@ do {
     check(!PingWardenPreferences.shared.isMonitoringEnabled, "B1: the quiet success clears the saved intent")
 }
 
-// B1: a silent helper that may be holding awdl0 down still fails, and the
-// copy does not tell someone with a silent helper that quitting helps.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -112,8 +96,6 @@ do {
     check(PingWardenPreferences.shared.isMonitoringEnabled, "B1: a failed Off keeps the saved intent")
 }
 
-// B1: with protection requested, a rejected stop is a real failure even if
-// awdl0 reads up.
 do {
     MainActor.assumeIsolated { resetAll() }
     let connection = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -126,9 +108,6 @@ do {
     check(off.withValue { $0 } == false, "B1: a requested protection's failed stop is never reported as success")
 }
 
-// B2 (B-T3): a saved intent with a silent helper. The toggle's title and
-// action come from one decision, and the status stops promising progress
-// once nothing is in flight.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -140,7 +119,6 @@ do {
     check(presentation.statusTitle == "Status: Not Protected, Helper Not Responding",
           "B2: with no command in flight the status is honest, not Turning On")
 
-    // While an enable is in flight the status may say Turning On.
     let enable = launch { await coordinator.setPersistentProtection(true) }
     spin()
     check(MainActor.assumeIsolated { coordinator.menuPresentation().statusTitle } == "Status: Turning On Protection",
@@ -150,7 +128,6 @@ do {
     check(MainActor.assumeIsolated { coordinator.toggleAction() } == .turnOff, "B2: protection on means the toggle turns it off")
 }
 
-// B2: the monitor's own launch restore counts as a command in flight.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -165,9 +142,6 @@ do {
     settle()
 }
 
-// B12 and B13 (B-T2): launch sends one enable. The init restore, the launch
-// reconcile, and a second caller share it; a superseded action cannot
-// release the transition; and the latest Off wins over the pending enable.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -177,16 +151,15 @@ do {
     let b = launch { await coordinator.setPersistentProtection(true) }
     let connection = awaitConnection()
     awaitCommands(on: connection)
-    // Give any duplicate enable time to arrive before counting.
     spin(0.05)
     check(connection.helper.commands.map(\.0) == [false], "B12: launch sends one enable, not three")
     check(MainActor.assumeIsolated { coordinator.isBusy }, "B12: the coordinator stays busy while the shared enable is in flight")
     let off = launch { await coordinator.setPersistentProtection(false) }
     spin()
     check(connection.helper.commands.map(\.0) == [false, true], "B12: Off during a pending enable sends a stop")
-    take(connection.helper, \.commands).1(true)   // the enable lands late
+    take(connection.helper, \.commands).1(true)
     spin()
-    take(connection.helper, \.commands).1(true)   // the stop confirms
+    take(connection.helper, \.commands).1(true)
     spin(until: { off.withValue { $0 } != nil && a.withValue { $0 } != nil && b.withValue { $0 } != nil }, timeout: 3)
     check(off.withValue { $0 } == true, "B12: the latest Off succeeds")
     check(!monitor.isMonitoringActive && !monitor.isMonitoringRequested, "B12: the late enable must not turn protection back on")
@@ -194,9 +167,6 @@ do {
     check(MainActor.assumeIsolated { coordinator.transition } == .idle, "B12: no transition is left behind")
 }
 
-// B12: a superseded action's completion must not release a newer action's
-// transition. An Off is superseded by a pause; the Off's stale reply lands
-// first while the pause's stop is still in flight.
 do {
     MainActor.assumeIsolated { resetAll() }
     let connection = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -217,8 +187,6 @@ do {
     check(MainActor.assumeIsolated { coordinator.isPauseActive }, "B12: the pause holds")
 }
 
-// B13: Game Mode ends while its session's enable is in flight. Reconcile
-// must still stop the pending enable instead of treating the monitor as idle.
 do {
     MainActor.assumeIsolated { resetAll() }
     let start = launchVoid { await coordinator.setGameModeActive(true) }
@@ -236,12 +204,8 @@ do {
     check(MainActor.assumeIsolated { session.phase } == .idle, "B13: no session starts after Game Mode ended")
 }
 
-// B3 (B-T9): a helper restart during a Game Mode session. The bounded
-// reconnect reasserts protection, the session continues, and its recap
-// records the interruption.
 do {
     MainActor.assumeIsolated { resetAll() }
-    // A live helper answers validation within the production deadline.
     monitor.harnessDefaultReplies()
     let token = monitor.addStateObserver { Task { @MainActor in coordinator.refreshFromMonitor() } }
     defer { monitor.removeStateObserver(token) }
@@ -254,7 +218,7 @@ do {
     first.helper.versions.forEach { $0("fixture-helper") }
     first.helper.versions.removeAll()
     spin()
-    first.interruptionHandler?()        // launchd relaunches a crashed helper
+    first.interruptionHandler?()
     spin(0.2)
     check(MainActor.assumeIsolated { session.isActive }, "B3: a helper restart must not end the session")
     check(monitor.isMonitoringRequested, "B3: protection stays requested while reconnecting")
@@ -274,7 +238,6 @@ do {
     check(MainActor.assumeIsolated { session.endings }.isEmpty, "B3: the session did not end")
 }
 
-// B3: when the monitor gives up, the session ends as interrupted.
 do {
     MainActor.assumeIsolated { resetAll() }
     let token = monitor.addStateObserver { Task { @MainActor in coordinator.refreshFromMonitor() } }
@@ -301,20 +264,17 @@ do {
           "B8/B14: exhaustion is published where errors show, pointing to Repair")
 }
 
-// B3: a replacement connection that never answers counts against the retry
-// cap, so a waiting session cannot hang on it forever.
 do {
     MainActor.assumeIsolated { resetAll() }
     let connection = MainActor.assumeIsolated { turnOnThroughCoordinator() }
     connection.interruptionHandler?()
     spin(1.1)
     check(monitor.harnessRetries == 1, "B3: the first drop uses one retry")
-    spin(0.3) // the replacement's validation times out
+    spin(0.3)
     check(monitor.harnessRetries == 2, "B3: a silent replacement consumes the next retry")
     settle()
 }
 
-// B4 (B-T1): the app's own notification echo keeps a license message.
 do {
     MainActor.assumeIsolated { resetAll() }
     let connection = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -333,7 +293,6 @@ do {
     check(connection.helper.states.isEmpty, "B4: the echo must not start an adoption query")
 }
 
-// B4: a real external change is still adopted, without dropping a license message.
 do {
     MainActor.assumeIsolated { resetAll() }
     let connection = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -346,7 +305,6 @@ do {
     check(!monitor.isMonitoringRequested, "B4: the widget's Off is adopted")
 }
 
-// B5 (B-T6): overlapping repairs share one rebuild and one result.
 do {
     MainActor.assumeIsolated { resetAll() }
     setFixtureHelperBundle(installed: true)
@@ -366,8 +324,6 @@ do {
     check(!monitor.isRepairingHelper, "B5: repair in progress clears when it ends")
 }
 
-// B6 (B-T7): a repair that tears down a confirmed helper raises no
-// lost-connection error, resets the retry count, and restores protection.
 do {
     MainActor.assumeIsolated { resetAll() }
     setFixtureHelperBundle(installed: true)
@@ -380,8 +336,6 @@ do {
     let alerts = NSAlert.messages.count
     let result = LockedValue<Bool?>(nil)
     monitor.repairHelperRegistration(presentsErrors: false) { ok in result.withValue { $0 = ok } }
-    // Approval takes longer than the three reconnect attempts (1 + 2 + 4 s),
-    // so exhaustion would fire mid-repair if the repair did not hold it.
     DispatchQueue.main.asyncAfter(deadline: .now() + 8.5) {
         SMAppService.fixtureStatus = .enabled
         FakeHelper.autoReplyVersion = "fixture-helper"
@@ -398,8 +352,6 @@ do {
     check(monitor.isMonitoringActive, "B6: protection is restored after the repair")
 }
 
-// B6: a repair that succeeds without rebuilding a connection still clears
-// the retries earlier drops consumed, so the next drop gets a full budget.
 do {
     MainActor.assumeIsolated { resetAll() }
     _ = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -413,7 +365,6 @@ do {
     settle()
 }
 
-// B7 (B-T10): launch never enables protection for an unapproved helper.
 do {
     let action = ProtectionExperiencePolicy.launchIntentAction(
         persistentProtectionEnabled: true,
@@ -434,20 +385,18 @@ do {
           "B7: the reason protection is off is shown")
 }
 
-// B8: Game Mode failures never raise alerts, and the error is published once.
 do {
     MainActor.assumeIsolated { resetAll() }
     let alerts = NSAlert.messages.count
     let start = launchVoid { await coordinator.setGameModeActive(true) }
     spin()
-    take(awaitConnection().helper, \.commands).1(false)   // helper refuses
+    take(awaitConnection().helper, \.commands).1(false)
     spin(until: { start.withValue { $0 } }, timeout: 2)
     check(NSAlert.messages.count == alerts, "B8: a failed Game Mode enable raises no alert")
     check(MainActor.assumeIsolated { coordinator.lastError }?.contains("latency session did not start") == true,
           "B8: the Game Mode failure is published to the coordinator")
 }
 
-// B8: a setup failure reported to a caller with its own surface stacks no alert.
 do {
     MainActor.assumeIsolated { resetAll() }
     setFixtureHelperBundle(installed: false)
@@ -461,8 +410,6 @@ do {
     check(monitor.lastSetupFailureMessage?.contains("reinstall") == true, "B8: the specific failure is kept for the caller")
 }
 
-// B9: a saved intent is retried once the silent helper answers again, and
-// the not-responding message clears on its reply.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -482,7 +429,6 @@ do {
     check(monitor.isMonitoringActive, "B9: the retried intent turns protection on")
 }
 
-// B9: a helper that answers but declines does not start a retry loop.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -494,8 +440,6 @@ do {
     check(monitor.harnessConnection?.helper.commands.isEmpty == true, "B9: a declining helper is not retried automatically")
 }
 
-// B11 (B-T8): quitting during a pending first enable sends a stop, and quit
-// waits for the helper's reply.
 do {
     MainActor.assumeIsolated { resetAll() }
     let pending = launch { await coordinator.setPersistentProtection(true) }
@@ -521,7 +465,6 @@ do {
           "B11: no new enable starts while quitting")
 }
 
-// B11: a silent helper cannot hold quit for more than about 1.5 seconds.
 do {
     MainActor.assumeIsolated { resetAll() }
     _ = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -543,8 +486,6 @@ do {
     settle()
 }
 
-// B11: a quit that macOS abandons after the stop must not leave the app
-// unable to turn protection on until relaunch.
 do {
     MainActor.assumeIsolated { resetAll() }
     let connection = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -560,11 +501,9 @@ do {
     spin(until: { quit.withValue { $0 } }, timeout: 2)
     check(quit.withValue { $0 }, "B11-cancel: the stop's reply lets quit proceed")
     check(MainActor.assumeIsolated { coordinator.isTerminating }, "B11-cancel: quitting blocks new actions at first")
-    // No applicationWillTerminate follows: the quit was cancelled.
     spin(until: { !MainActor.assumeIsolated { coordinator.isTerminating } }, timeout: 2)
     check(!MainActor.assumeIsolated { coordinator.isTerminating },
           "B11-cancel: a quit without applicationWillTerminate is treated as cancelled")
-    // The saved choice is still On, so the recovered app restores it.
     awaitCommands(on: connection)
     check(connection.helper.commands.map(\.0) == [false],
           "B11-cancel: recovery restores the saved protection choice")
@@ -575,7 +514,6 @@ do {
     settle()
 }
 
-// B11: once applicationWillTerminate runs, the quit is final.
 do {
     MainActor.assumeIsolated { resetAll() }
     _ = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -596,8 +534,6 @@ do {
     settle()
 }
 
-// B11: a quit with nothing to stop answers at once; if it is then
-// abandoned, controls still recover.
 do {
     MainActor.assumeIsolated { resetAll() }
     MainActor.assumeIsolated { coordinator.terminationCancelGrace = 0.2 }
@@ -609,7 +545,6 @@ do {
     settle()
 }
 
-// B16: wake settles a pause that expired while the Mac slept.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -639,7 +574,6 @@ do {
     spin(until: { wakeWithIntent.withValue { $0 } }, timeout: 2)
 }
 
-// Cross-lane: the helper test reports a rejected connection at once.
 do {
     MainActor.assumeIsolated { resetAll() }
     FakeHelper.answersStatus = false
@@ -660,7 +594,6 @@ do {
     check(Date().timeIntervalSince(started) < 1.5, "Cross-lane: a rejection does not wait out both timeouts")
 }
 
-// Cross-lane: the helper test does not call a missing awdl0 "still up".
 do {
     MainActor.assumeIsolated { resetAll() }
     _ = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -676,7 +609,6 @@ do {
     check(result.withValue { $0 }?.1.contains("still up") == false, "B14: a missing awdl0 is not reported as still up")
 }
 
-// Cross-lane: the launch probe finishes at once when the helper rejects it.
 do {
     MainActor.assumeIsolated { resetAll() }
     monitor.harnessDefaultReplies()
@@ -692,7 +624,6 @@ do {
     monitor.harnessFastReplies()
 }
 
-// #107: Repair is additive only after the helper is known silent.
 do {
     MainActor.assumeIsolated { resetAll() }
     check(!MainActor.assumeIsolated { coordinator.shouldOfferHelperRepair },
@@ -709,7 +640,6 @@ do {
           "107: unregistered helper keeps Finish Setup rather than silent-helper Repair")
 }
 
-// #107: two surfaces share the complete repair, not just its registration.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -738,7 +668,6 @@ do {
           "107: repair restores protection without changing saved intent")
 }
 
-// #107: a rebuild restores through one tracked coordinator command.
 do {
     MainActor.assumeIsolated { resetAll() }
     setFixtureHelperBundle(installed: true)
@@ -768,7 +697,6 @@ do {
           "107: completed Repair releases reconnect reconciliation ownership")
 }
 
-// #107: repair preserves pauses and cannot enable through a lost license.
 for licensed in [true, false] {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -794,7 +722,6 @@ for licensed in [true, false] {
     }
 }
 
-// #107: temporary session demand survives Repair without becoming saved intent.
 do {
     MainActor.assumeIsolated { resetAll() }
     MainActor.assumeIsolated { session.phase = .active; session.activeTrigger = .manual }
@@ -811,7 +738,6 @@ do {
           "107: session-only protection stays temporary after repair")
 }
 
-// #107: a newer Off during the repair probe wins over the old saved choice.
 do {
     MainActor.assumeIsolated { resetAll() }
     monitor.harnessHeldProbeReplies()
@@ -826,10 +752,6 @@ do {
     spin(until: { off.withValue { $0 } != nil }, timeout: 2)
     check(off.withValue { $0 } == true,
           "107: the newer Off finishes before the held repair probe replies")
-    // Answer every version probe until Repair reports. On a loaded machine
-    // the held probe's validation can lapse and Repair asks again; answering
-    // only the probes that existed at one instant left that retry waiting
-    // out its 10-second reply timeout past this bounded wait.
     spin(until: {
         connection.helper.versions.forEach { $0("fixture-helper") }
         connection.helper.versions.removeAll()
@@ -842,7 +764,6 @@ do {
           "107: Repair never restores a stale on preference")
 }
 
-// #107: a newer action owns its pending reply, before preferences are saved.
 for desiredState in [false, true] {
     MainActor.assumeIsolated { resetAll() }
     monitor.harnessHeldProbeReplies()
@@ -852,7 +773,6 @@ for desiredState in [false, true] {
     awaitVersionRequests(on: connection)
     let change = launch { await coordinator.setPersistentProtection(desiredState) }
     awaitCommands(on: connection)
-    // Deliberately finish the repair probe BEFORE the newer command replies.
     connection.helper.versions.forEach { $0("fixture-helper") }
     connection.helper.versions.removeAll()
     spin(until: { repaired.withValue { $0 } != nil }, timeout: 2)
@@ -868,7 +788,6 @@ for desiredState in [false, true] {
           "107: newer held \(desiredState ? "On" : "Off") remains authoritative")
 }
 
-// #107: pending license revocation and pause own their stop before it replies.
 for change in ["license", "pause"] {
     MainActor.assumeIsolated { resetAll() }
     monitor.harnessHeldProbeReplies()
@@ -899,7 +818,6 @@ for change in ["license", "pause"] {
     }
 }
 
-// #107: license loss or a new pause during the probe prevents a later enable.
 for change in ["license", "pause"] {
     MainActor.assumeIsolated { resetAll() }
     monitor.harnessHeldProbeReplies()
@@ -926,7 +844,6 @@ for change in ["license", "pause"] {
           "107: \(change) repair reconciliation does not rewrite saved intent")
 }
 
-// #107: termination while validation waits cannot later restore or claim success.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -942,7 +859,6 @@ do {
           "107: termination stops Repair without a late enable or success")
 }
 
-// #107: a helper that validates but then stops answering is not a success.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -959,7 +875,6 @@ do {
           "107: failed restoration retains Repair and saved intent")
 }
 
-// #107: a failed rebuild keeps its specific explanation and ends busy state.
 do {
     MainActor.assumeIsolated { resetAll() }
     let result = launchRepair()
@@ -990,8 +905,6 @@ func launchReapproval() -> LockedValue<HelperTestReport?> {
     return result
 }
 
-// Repair split, R1: an answering helper finishes at the check, with the same
-// reconciliation and success report as a full repair and no registration.
 do {
     MainActor.assumeIsolated { resetAll() }
     _ = MainActor.assumeIsolated { turnOnThroughCoordinator() }
@@ -1008,9 +921,6 @@ do {
     check(!MainActor.assumeIsolated { coordinator.isRepairingHelper }, "R1: the check releases busy state")
 }
 
-// R2: a silent helper escalates to approval without touching the
-// registration, raising no lost-connection error; Approve Helper then
-// rebuilds it and restores the protection the person chose.
 do {
     MainActor.assumeIsolated { resetAll() }
     setFixtureHelperBundle(installed: true)
@@ -1029,8 +939,6 @@ do {
     SMAppService.fixtureAllowsRegistration = true
     FakeHelper.autoReplyVersion = "fixture-helper"
     let report = launchReapproval()
-    // The rebuilt helper answers whatever it is asked, as a live one would,
-    // including the enable that reconciliation may send.
     let deadline = Date().addingTimeInterval(8)
     while report.withValue({ $0 }) == nil && Date() < deadline {
         for connection in NSXPCConnection.instances {
@@ -1046,8 +954,6 @@ do {
     check(monitor.isMonitoringActive, "R2: protection follows the saved choice after re-approval")
 }
 
-// R3: an unapproved helper escalates without registering, and a pause still
-// wins over the saved choice once re-approval finishes.
 do {
     MainActor.assumeIsolated { resetAll() }
     setFixtureHelperBundle(installed: true)
@@ -1075,8 +981,6 @@ do {
     check(!monitor.isMonitoringActive, "R3: a pause still wins over the saved choice")
 }
 
-// #101: recovery points ask Control Center for a fresh value; ordinary
-// replies do not, so a healthy helper causes no reload traffic.
 do {
     MainActor.assumeIsolated { resetAll() }
     let refreshes = LockedValue<[ControlCenterRefreshTrigger]>([])
@@ -1141,8 +1045,6 @@ func launchLicenseFollowUp() -> LockedValue<LicenseActivationProtection?> {
     return result
 }
 
-// L1: an explicitly activated license turns protection on through the
-// toggle's own path, saving the choice; a second activation sends nothing.
 do {
     MainActor.assumeIsolated { resetAll() }
     let result = launchLicenseFollowUp()
@@ -1162,7 +1064,6 @@ do {
           "L1: protection already on sends no second command")
 }
 
-// L2: a pause is kept; protection resumes from the saved choice when it ends.
 do {
     MainActor.assumeIsolated { resetAll() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -1175,7 +1076,6 @@ do {
           "L2: the pause continues and no command is sent")
 }
 
-// L3: a running session (manual or Game Mode) is left alone.
 do {
     MainActor.assumeIsolated { resetAll() }
     MainActor.assumeIsolated { session.phase = .active; session.activeTrigger = .gameMode }
@@ -1188,7 +1088,6 @@ do {
           "L3: a session keeps protection and the saved choice is unchanged")
 }
 
-// L4: without a license nothing is turned on.
 do {
     MainActor.assumeIsolated { resetAll() }
     LicenseManager.shared.canEnableProtection = false
@@ -1200,16 +1099,12 @@ do {
           "L4: unlicensed activation changes nothing")
 }
 
-// L5: a helper that turns out to be silent leaves protection off and
-// offers Repair, the signal the app follows into Repair after a license.
 do {
     MainActor.assumeIsolated { resetAll() }
     let result = launchLicenseFollowUp()
     let connection = awaitConnection()
     connection.failProxies(code: xpcConnectionInvalid)
     spin(until: { result.withValue { $0 } != nil }, timeout: 6)
-    // Read at once: the harness's reconnect answers status requests, which
-    // a later settle would count as the helper recovering.
     let offersRepair = MainActor.assumeIsolated { coordinator.shouldOfferHelperRepair }
     check(result.withValue { $0 } == .turnOn && !monitor.isMonitoringActive,
           "L5: protection stays off when the helper does not answer")
@@ -1217,7 +1112,6 @@ do {
     settle()
 }
 
-// Repair offers (HelperRepairOffer). The handler records what would be shown.
 let offers = LockedValue<[HelperRepairOffer.Problem]>([])
 @MainActor func installOfferRecorder(presents: Bool = true, debounce: TimeInterval = 0.3) {
     offers.withValue { $0 = [] }
@@ -1228,8 +1122,6 @@ let offers = LockedValue<[HelperRepairOffer.Problem]>([])
     }
 }
 
-// O1: a silent helper while protection is wanted is offered Repair once,
-// after the debounce, and not again in the same episode.
 do {
     MainActor.assumeIsolated { resetAll(); installOfferRecorder() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -1248,9 +1140,6 @@ do {
           "O1: an offer repairs nothing by itself")
 }
 
-// O2: a blip that recovers within the debounce is never offered; a later,
-// separate failure is a new episode. A pause still needs the helper when it
-// ends; it also keeps the automatic retry from sending a command here.
 do {
     MainActor.assumeIsolated { resetAll(); installOfferRecorder() }
     MainActor.assumeIsolated { coordinator.harnessSetPause(until: Date().addingTimeInterval(600)) }
@@ -1270,7 +1159,6 @@ do {
     settle()
 }
 
-// O3: nobody who doesn't need protection is asked about the helper.
 do {
     MainActor.assumeIsolated { resetAll(); installOfferRecorder() }
     LicenseManager.shared.canEnableProtection = false
@@ -1286,7 +1174,6 @@ do {
     check(offers.withValue { $0 }.isEmpty, "O3: protection off means no offer")
 }
 
-// O4: an offer that cannot be shown now waits, and is shown when asked again.
 do {
     MainActor.assumeIsolated { resetAll(); installOfferRecorder(presents: false) }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -1305,8 +1192,6 @@ do {
     check(offers.withValue { $0 }.count == 2, "O4: once shown, it is not repeated")
 }
 
-// O5: launch with protection saved on but the helper not approved (turned
-// off in Login Items) is offered Repair for approval.
 do {
     MainActor.assumeIsolated { resetAll(); installOfferRecorder() }
     SMAppService.fixtureStatus = .requiresApproval
@@ -1319,8 +1204,6 @@ do {
           "O5: nothing is registered and System Settings stays closed")
 }
 
-// O6: the monitor giving up on the connection marks the helper silent, so
-// Repair is offered where its message points.
 do {
     MainActor.assumeIsolated { resetAll(); installOfferRecorder() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -1332,8 +1215,6 @@ do {
     check(offers.withValue { $0 } == [.notResponding], "O6: a lost connection is offered Repair")
 }
 
-// O7: a Repair the person ran counts as the offer: a helper still silent
-// afterwards is not offered again on its own.
 do {
     MainActor.assumeIsolated { resetAll(); installOfferRecorder() }
     PingWardenPreferences.shared.isMonitoringEnabled = true
@@ -1349,8 +1230,6 @@ do {
     settle()
 }
 
-// O8: after wake, a helper protection needs is asked whether it answers;
-// silence leads to an offer, an answer to nothing.
 do {
     MainActor.assumeIsolated { resetAll(); installOfferRecorder() }
     PingWardenPreferences.shared.isMonitoringEnabled = true

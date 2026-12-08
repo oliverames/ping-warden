@@ -57,8 +57,6 @@ def main() -> None:
         source = scratch / "main.swift"
         binary = scratch / "monitor-tests"
         source.write_text(unit)
-        # The fixture registries are single-threaded mutable state. App code is
-        # independently built with its normal strict-concurrency settings.
         subprocess.run([
             "xcrun", "swiftc", "-swift-version", "5",
             "-module-cache-path", str(scratch / "ModuleCache"),

@@ -3,8 +3,6 @@
 
 import Foundation
 
-/// Keeps the optional introduction separate from privileged-helper setup.
-/// Explicit setup actions can still present the welcome after this marker is set.
 public struct WelcomePresentationState {
     private let defaults: UserDefaults
     private let presentedKey = "WelcomeHasBeenPresented"

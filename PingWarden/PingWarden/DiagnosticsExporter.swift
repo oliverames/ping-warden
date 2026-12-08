@@ -1,10 +1,3 @@
-//
-//  DiagnosticsExporter.swift
-//  PingWarden
-//
-//  Creates user-shareable diagnostics snapshots for support.
-//
-
 import Foundation
 import ServiceManagement
 
@@ -14,10 +7,6 @@ enum DiagnosticsExporter {
         let contents: String
     }
 
-    /// The architecture of the running slice. A universal build reports
-    /// whichever slice macOS launched, which is the one a support thread
-    /// needs to know about. The previous "available"/"unknown" line only
-    /// echoed whether the Mac had at least one CPU.
     static var runningArchitecture: String {
         #if arch(arm64)
         return "arm64"
@@ -28,9 +17,6 @@ enum DiagnosticsExporter {
         #endif
     }
 
-    /// launchd's view of the helper job, which can disagree with the
-    /// registration status: a registration can report enabled while launchd
-    /// has no job or cannot spawn it. Reading it needs no privileges.
     static func helperLaunchdJobSummary() -> String {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
@@ -53,11 +39,7 @@ enum DiagnosticsExporter {
     }
 
     static func exportSnapshot() -> ExportResult? {
-        // Both getInterventionCount and performHealthCheck below use
-        // semaphore waits that would deadlock/stall the main thread. Enforce
-        // the background-queue contract up front and in Release builds too
-        // (assert() compiles out and would let a future main-thread call
-        // site hang the UI).
+        // The semaphore waits below would stall the main thread.
         guard !Thread.isMainThread else {
             assertionFailure("exportSnapshot must not be called on the main thread")
             return nil
@@ -163,9 +145,6 @@ enum DiagnosticsExporter {
         let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
         let filename = "PingWarden-Diagnostics-\(fileTimestamp).txt"
 
-        // Desktop writes can fail (TCC denial, iCloud-evicted or read-only
-        // Desktop); fall back to the temporary directory rather than
-        // reporting a generic failure.
         let candidateDirs = [desktop, FileManager.default.temporaryDirectory].compactMap { $0 }
         for destinationDir in candidateDirs {
             let fileURL = destinationDir.appendingPathComponent(filename)

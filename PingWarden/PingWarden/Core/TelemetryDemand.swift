@@ -1,10 +1,3 @@
-//
-//  TelemetryDemand.swift
-//  PingWarden
-//
-//  Pure policy for reconciling multiple UI consumers onto one probe stream.
-//
-
 import Foundation
 
 struct TelemetryDemand: Equatable {

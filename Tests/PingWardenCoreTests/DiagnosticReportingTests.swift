@@ -131,13 +131,11 @@ final class DiagnosticReportingTests: XCTestCase {
         DiagnosticRateLimitStore.save(first.activeEntries(now: 10_000), to: defaults)
         XCTAssertEqual(defaults.dictionary(forKey: "DiagnosticsHelperEventLastSent") as? [String: Double], ["repair_failed": 10_000])
 
-        // A relaunch ten minutes later is still limited; one after 30 is not.
         var relaunched = DiagnosticEventRateLimiter(minimumInterval: 1_800, sessionCap: 10, lastSent: DiagnosticRateLimitStore.load(from: defaults))
         XCTAssertFalse(relaunched.shouldSend(key: "repair_failed", now: 10_600))
         var later = DiagnosticEventRateLimiter(minimumInterval: 1_800, sessionCap: 10, lastSent: DiagnosticRateLimitStore.load(from: defaults))
         XCTAssertTrue(later.shouldSend(key: "repair_failed", now: 11_800))
 
-        // Expired entries aren't saved, and an empty set removes the key.
         XCTAssertTrue(later.activeEntries(now: 20_000).isEmpty)
         DiagnosticRateLimitStore.save(later.activeEntries(now: 20_000), to: defaults)
         XCTAssertNil(defaults.object(forKey: DiagnosticRateLimitStore.defaultsKey))
@@ -212,7 +210,6 @@ final class DiagnosticReportingTests: XCTestCase {
         XCTAssertEqual(DiagnosticRelease.environment(releaseChannel: "production", isDebugBuild: false), "production")
         XCTAssertEqual(DiagnosticRelease.environment(releaseChannel: "beta", isDebugBuild: false), "beta")
         XCTAssertEqual(DiagnosticRelease.environment(releaseChannel: " Beta ", isDebugBuild: false), "beta")
-        // Missing, unexpanded, or unknown values never claim beta.
         XCTAssertEqual(DiagnosticRelease.environment(releaseChannel: nil, isDebugBuild: false), "production")
         XCTAssertEqual(DiagnosticRelease.environment(releaseChannel: "$(PING_WARDEN_RELEASE_CHANNEL)", isDebugBuild: false), "production")
         XCTAssertEqual(DiagnosticRelease.environment(releaseChannel: "beta", isDebugBuild: true), "development")
@@ -298,7 +295,6 @@ final class DiagnosticReportingTests: XCTestCase {
         for mac in ["a4:83:e7:12:34:56", "A4-83-E7-12-34-56", "a483.e712.3456"] {
             XCTAssertEqual(DiagnosticScrubber.scrub("router \(mac) seen"), "router <mac> seen", mac)
         }
-        // Mixed separators are not one address.
         XCTAssertEqual(DiagnosticScrubber.scrub("12:30:45"), "12:30:45")
     }
 
@@ -351,9 +347,7 @@ final class DiagnosticReportingTests: XCTestCase {
             "~/Applications/Ping Warden.app/Contents/MacOS/Ping Warden"
         )
         XCTAssertEqual(DiagnosticScrubber.scrubPath("/private/var/jdoe-home/x", homeDirectory: "/private/var/jdoe-home/"), "~/x")
-        // A home that is only a prefix of another folder name is left alone.
         XCTAssertEqual(DiagnosticScrubber.scrubPath("/opt/jdoe2/x", homeDirectory: "/opt/jdoe"), "/opt/jdoe2/x")
-        // A root or single-component home never redacts unrelated paths.
         XCTAssertEqual(DiagnosticScrubber.scrubPath("/Applications/x", homeDirectory: "/"), "/Applications/x")
         XCTAssertEqual(DiagnosticScrubber.scrubPath("/var/x", homeDirectory: "/var"), "/var/x")
         XCTAssertFalse(
@@ -361,8 +355,6 @@ final class DiagnosticReportingTests: XCTestCase {
         )
     }
 
-    // A turn-off that reached no registered helper is not a problem
-    // (PING-WARDEN-J); anything that answered or was waited on still is.
     func testDisableFailureReportingSkipsOnlyUnreachableUnregisteredHelpers() {
         for state in [HelperDiagnosticState.notFound, .notRegistered] {
             XCTAssertFalse(HelperProblemReport.reportsDisableFailure(helperState: state, failure: .rejected(code: 4099)))

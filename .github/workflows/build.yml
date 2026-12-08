@@ -6,10 +6,6 @@ on:
   pull_request:
     branches: [main]
 
-# CI builds the complete unsigned application bundle. Distribution signing and
-# notarization remain local release operations because they require private
-# Developer ID and notary credentials.
-
 jobs:
   scope:
     runs-on: ubuntu-latest
@@ -150,9 +146,6 @@ jobs:
         validate_app_artifact "$APP" "$RELEASE_VERSION" 0
         echo "✓ Complete bundle structure and release metadata verified"
 
-  # The core package (PingWarden/PingWarden/Core) is pure Foundation/POSIX
-  # and compiles on Linux; running the suite here catches portability
-  # regressions that the macOS job can't see, and gives much faster feedback.
   linux-core-tests:
     needs: scope
     if: needs.scope.outputs.native == 'true'

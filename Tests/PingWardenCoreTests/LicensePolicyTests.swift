@@ -1,11 +1,3 @@
-//
-//  LicensePolicyTests.swift
-//  PingWardenCoreTests
-//
-//  XCTest suite for LicensePolicy: offline grace, grandfathering,
-//  Gumroad response mapping, key normalization, and request building.
-//
-
 import Foundation
 import XCTest
 @testable import PingWardenCore

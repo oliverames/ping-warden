@@ -36,7 +36,6 @@ extension Notification.Name {
     // INSERT_VISIBILITY_HANDLER
 }
 
-// No AppDelegate startup, NSApplication, preferences, networking, or services.
 @MainActor final class ObserverHost {
     let settingsNavigation = Navigation()
     var openedSections: [SettingsSection] = []
@@ -70,8 +69,6 @@ final class ChartModel {
     var filteredTimelineEvents: [LatencyTimelineEvent] = []
     var pingHistory: [PingMonitor.PingResult] = []
     var snapshot = PingChartSnapshot.make(history: [], events: [], timeframeMinutes: 1, now: Date())
-    // Mirrors DashboardViewModel.refreshPresentation: the timeline filter
-    // and the chart snapshot are both rebuilt by production code.
     func refresh() {
         refreshFilteredTimeline()
         snapshot = PingChartSnapshot.make(
@@ -87,7 +84,6 @@ struct ChartHost {
     // INSERT_TIMEFRAME
 }
 
-// An inert verifier holds requests until the test explicitly settles them.
 @MainActor final class SubmissionVerifier {
     var isVerifying = false
     var keys: [String] = []
@@ -101,7 +97,6 @@ struct ChartHost {
     }
     func finish(_ result: Bool) { continuation?.resume(returning: result); continuation = nil }
 }
-// Records the setup hand-off a verified license triggers in production.
 @MainActor enum OnboardingPresenter {
     static var activations = 0
     static func licenseActivated() { activations += 1 }
@@ -151,8 +146,6 @@ final class CustomTargetHost {
             check(visibility.statusItem == nil, "saved \(mode) returns when the control becomes available")
             check(visibility.dockUpdates == 2, "visibility changes always update the Dock policy")
         }
-        // An absolute-path suite keeps its plist in a temporary folder
-        // instead of leaving an empty file in ~/Library/Preferences.
         let suite = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("PingWarden.PresentationTests.\(UUID().uuidString)").path
         let defaults = UserDefaults(suiteName: suite)!
@@ -236,7 +229,6 @@ final class CustomTargetHost {
         model.refresh()
         check(chart.summary.contains("with 2 timeline events in this window"), "mixed events use neutral plural wording")
         model.timelineEvents.append(.init(timestamp: now.addingTimeInterval(-120), kind: .latencySpike(latencyMs: 200)))
-        // History is chronological in production, so the older sample goes first.
         model.pingHistory.insert(.init(timestamp: now.addingTimeInterval(-120), latencyMs: 999, success: true), at: 0)
         model.refresh()
         check(model.filteredTimelineEvents.count == 2 && model.snapshot.summary.probeCount == 1,

@@ -1,12 +1,8 @@
-// Runs the actual CrashReporter and CrashReportingPolicy with a fake SDK.
-// The preference adapter uses a unique test domain, never app preferences.
 import Foundation
 import Sentry
 
 final class PingWardenPreferences {
     static let shared = PingWardenPreferences()
-    // An absolute-path suite keeps its plist in a temporary folder
-    // instead of leaving an empty file in ~/Library/Preferences.
     private let suiteName = URL(fileURLWithPath: NSTemporaryDirectory())
         .appendingPathComponent("com.amesvt.pingwarden.tests.crash-reporter.\(UUID().uuidString)").path
     private let defaults: UserDefaults
@@ -21,8 +17,6 @@ final class PingWardenPreferences {
         set { defaults.set(newValue, forKey: CrashReportingPolicy.preferenceKey) }
     }
 
-    // In memory. The reporter must ignore it: the update-feed preference
-    // doesn't say which build is running.
     var betaChannelEnabled = true
 
     func reset(storedChoice: Bool? = nil) {
@@ -121,7 +115,6 @@ struct CrashReporterTests {
             checkDeliveryTest()
             #endif
 
-            // Exercise the race guard independently of closing the SDK.
             preferences.isCrashReportingEnabled = false
             check(options.beforeSend?(event) == nil, "stored opt-out immediately suppresses an in-flight event")
             CrashReporter.stop()
@@ -152,7 +145,6 @@ struct CrashReporterTests {
         CrashReporter.stop()
         check(SentrySDK.closeCount == 1, "stop is safe even when SDK was not initialized")
 
-        // Changing the preference alone does not initialize the SDK mid-session.
         preferences.isCrashReportingEnabled = true
         check(SentrySDK.startCount == 0, "opting back in waits for the next startup call")
         check(CrashReporter.relaunchRequired, "opt-in from disabled launch stays pending")
@@ -162,8 +154,6 @@ struct CrashReporterTests {
         check(!CrashReporter.relaunchRequired, "subsequent startup clears pending status")
         CrashReporter.stop()
 
-        // Nothing is recorded while reporting is off, including when an SDK
-        // is active that CrashReporter did not start in this process.
         preferences.reset(storedChoice: false)
         SentrySDK.reset()
         CrashReporter.startIfEnabled()
@@ -307,7 +297,6 @@ struct CrashReporterTests {
         check(sent.breadcrumbs?.map { $0.message } == [StateBreadcrumb.protectionEnabled.rawValue],
               "only state breadcrumbs remain on events")
 
-        // Ping Warden's own events keep their enum-built message and tags.
         let own = Event(level: .warning)
         own.message = SentryMessage(formatted: "Helper problem: repair_failed")
         own.fingerprint = ["helper-problem", "repair_failed", "timed_out", "none", "none"]
@@ -319,7 +308,6 @@ struct CrashReporterTests {
 
     static func checkHelperEvents() {
         SentrySDK.reset()
-        // Reinstall the production options on the fixture SDK.
         CrashReporter.startIfEnabled()
         var clock: TimeInterval = 1_000
         CrashReporter.now = { clock }
@@ -364,7 +352,6 @@ struct CrashReporterTests {
         CrashReporter.record(.problem(HelperProblemReport(problem: .helperConnectionLost, helperState: .enabled)))
         check(SentrySDK.capturedEvents.count == 3, "the per-run cap stops a flood")
 
-        // A relaunch loads the saved send times, so the 30-minute limit holds.
         let saved = DiagnosticRateLimitStore.load(from: CrashReporter.rateLimitDefaults)
         check(Set(saved.keys) == ["protection_enable_failed", "repair_failed"], "send times persist per problem: \(saved)")
         CrashReporter.resetRateLimiter(DiagnosticEventRateLimiter(
@@ -388,7 +375,6 @@ struct CrashReporterTests {
         CrashReporter.resetRateLimiter()
     }
 
-    /// Signals raised off the main actor arrive in the order they were raised.
     static func checkOrderedSubmission() {
         SentrySDK.reset()
         CrashReporter.startIfEnabled()
@@ -416,7 +402,6 @@ struct CrashReporterTests {
         CrashReporter.resetRateLimiter()
     }
 
-    /// This Mac's own account and computer names are removed from SDK text.
     static func checkLocalIdentifiers(_ options: Options) {
         let names = CrashReporter.localIdentifiers.filter { $0.count >= 3 }
         check(names.contains(NSUserName()), "the account name is a known identifier")
