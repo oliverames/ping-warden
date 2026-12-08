@@ -18,7 +18,7 @@ npm run deploy
 ```
 
 Use an existing Cloudflare login or load credentials from 1Password into the
-process environment. Never save credentials in this directory. The configuration
+process environment. The configuration
 binds the apex and www domains. The www host redirects to the apex.
 
 `build.mjs` renders the complete root README, technical guide, Quick Start,
@@ -63,4 +63,4 @@ controls, image loading, purchase and download links, and unknown-path 404s.
 After deployment, check both custom domains and compare deployed files with
 `public/`. The root `landing.html` is the retired custom Gumroad landing artifact.
 Gumroad uses its standard page with `docs/gumroad-product-description.html` as
-the product description. Do not republish the retired custom page.
+the product description.
