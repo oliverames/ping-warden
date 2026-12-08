@@ -1,33 +1,15 @@
-//
-//  GeForceNOWDiscovery.swift
-//  PingWarden
-//
-//  Asynchronously discovers GeForce NOW datacenter zones from the public
-//  status API and returns them as PingTarget entries the dashboard can probe.
-//
-
 import Foundation
 
 enum GeForceNOWDiscovery {
     private static let endpoint = URL(string: "https://status.geforcenow.com/api/v2/components.json")
     private static let zoneCodePattern = #"\bNP[A]?-[A-Z0-9-]+\b"#
 
-    /// Zone codes from the last successful fetch, kept in memory for the
-    /// process and in defaults across launches. `DashboardViewModel` is a
-    /// `@StateObject` that is rebuilt every time the Dashboard or Targets
-    /// pane appears, so without this a saved GeForce NOW target could not
-    /// be matched until a fresh network round-trip finished, and the shared
-    /// probe spent those seconds measuring a fallback target instead.
     private static let cacheLock = NSLock()
     nonisolated(unsafe) private static var memoryCache: (codes: [String], fetchedAt: Date)?
     private static let cachedCodesKey = "DashboardGFNZoneCodes"
     private static let cachedAtKey = "DashboardGFNZoneCodesFetchedAt"
     private static let cacheRetention: TimeInterval = 30 * 24 * 3600
 
-    /// The last successfully discovered zones, or `nil` when nothing has
-    /// been fetched yet on this Mac (or the persisted copy is too old to
-    /// trust). Cheap and synchronous, so a fresh view model can build its
-    /// full target list before it registers a probe demand.
     static func cachedTargets(userDefaults: UserDefaults = .standard) -> (targets: [PingTarget], fetchedAt: Date)? {
         cacheLock.lock()
         defer { cacheLock.unlock() }
@@ -53,7 +35,6 @@ enum GeForceNOWDiscovery {
         userDefaults.set(fetchedAt.timeIntervalSince1970, forKey: cachedAtKey)
     }
 
-    /// Remove both cache tiers. Used by the removal flow.
     static func clearCache(userDefaults: UserDefaults = .standard) {
         cacheLock.lock()
         memoryCache = nil
@@ -81,11 +62,6 @@ enum GeForceNOWDiscovery {
         let name: String
     }
 
-    /// Returns the discovered zone targets, or `nil` when the fetch failed
-    /// (network error, non-2xx, decode failure). `nil` is distinct from a
-    /// successful-but-empty response so callers can keep previously
-    /// discovered zones on a transient failure instead of wiping them —
-    /// which would silently reset the user's selected GFN target.
     static func fetchTargets() async -> [PingTarget]? {
         guard let endpoint else { return nil }
 
@@ -101,8 +77,6 @@ enum GeForceNOWDiscovery {
 
             let payload = try JSONDecoder().decode(ComponentsResponse.self, from: data)
             let codes = Array(extractZoneCodes(from: payload.components.map(\.name))).sorted()
-            // An empty list is a successful answer that says "no zones";
-            // keep the previous cache rather than persisting nothing.
             if !codes.isEmpty {
                 storeCache(codes: codes, fetchedAt: Date())
             }

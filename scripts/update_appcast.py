@@ -11,8 +11,6 @@ import xml.etree.ElementTree as ET
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 ET.register_namespace("sparkle", SPARKLE)
 PAID_BUILD = "40000"
-# Feeds once opened every 4.x item with a paid-upgrade notice. Release notes
-# now carry only each version's changes, so any earlier notice is removed.
 NOTICE_PATTERN = re.compile(
     r"<p><strong>Upgrading from Ping Warden 3 or earlier\?</strong>.*?</p>", re.S
 )
@@ -40,7 +38,6 @@ def normalize(item):
         if description is None:
             description = ET.SubElement(item, "description")
         text = (description.text or "").replace("https://olivera40.gumroad.com/", "https://amesconsulting.gumroad.com/")
-        # This coupon is no longer redeemable. Do not propagate it in updates.
         text = re.sub(r" via a hidden 100% off code \(<code\b[^>]*>[^<]+</code>\)", " after receipt verification", text)
         text = NOTICE_PATTERN.sub("", text).lstrip()
         description.text = text
@@ -112,11 +109,7 @@ def update(stable_path, beta_path, item_path=None, beta_release=False):
     additions = [ET.parse(item_path).getroot()] if item_path else []
     replace_items(stable, [] if beta_release else additions)
     replace_items(beta, stable.findall("channel/item") + (additions if beta_release else []))
-    # ElementTree drops XML comments, so this rewrite removes each feed's
-    # <!-- sparkle-signatures: ... --> trailer. That is intended: the old
-    # signature no longer matches the rewritten bytes, and release.sh always
-    # re-signs both feeds with sign_update (which writes a fresh trailer)
-    # immediately after this script. test_release_tools.py asserts that order.
+    # ElementTree drops XML comments, so this rewrite removes each feed's sparkle-signatures trailer; release.sh re-signs after.
     for tree, path in [(stable, stable_path), (beta, beta_path)]:
         ET.indent(tree, space="  ")
         tree.write(path, encoding="utf-8", xml_declaration=True)

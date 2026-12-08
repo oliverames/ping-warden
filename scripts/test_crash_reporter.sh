@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Compile production crash reporting against a test-only SDK with no transport.
 set -euo pipefail
 
 REPO_ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -23,8 +22,6 @@ cat > "$BUILD_DIR/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 
-# Release configuration first, then Debug, which adds the development
-# environment and the delivery-test path.
 build_and_run() {
   local output="$1"
   shift

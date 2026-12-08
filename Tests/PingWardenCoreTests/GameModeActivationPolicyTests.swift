@@ -1,11 +1,3 @@
-//
-//  GameModeActivationPolicyTests.swift
-//  PingWardenCoreTests
-//
-//  XCTest suite for GameModeActivationPolicy: frontmost and fullscreen
-//  observation paths, and the wired-path gate.
-//
-
 import Foundation
 import XCTest
 @testable import PingWardenCore

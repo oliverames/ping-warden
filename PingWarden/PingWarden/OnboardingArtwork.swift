@@ -3,12 +3,6 @@
 
 import SwiftUI
 
-// Illustrations for the setup window, drawn in SwiftUI rather than shipped
-// as screenshots: they follow light and dark appearance and the accent
-// color, and each macOS variant is a string change instead of a new capture.
-// They are stylized stand-ins for what macOS shows, so VoiceOver skips them;
-// the captions beside them carry the meaning.
-
 // MARK: - Shared surfaces
 
 enum OnboardingMetrics {
@@ -16,8 +10,6 @@ enum OnboardingMetrics {
     static let largeCardCornerRadius: CGFloat = 16
 }
 
-/// The project's card surface: Liquid Glass on macOS 26, the regular
-/// material before it. Matches the Dashboard's cards.
 struct OnboardingCardBackground: ViewModifier {
     var cornerRadius: CGFloat = OnboardingMetrics.largeCardCornerRadius
 
@@ -33,8 +25,6 @@ struct OnboardingCardBackground: ViewModifier {
     }
 }
 
-/// Groups glass shapes so they render together on macOS 26; a plain
-/// container before it.
 struct OnboardingGlassGroup<Content: View>: View {
     var spacing: CGFloat = 12
     @ViewBuilder var content: () -> Content
@@ -50,9 +40,6 @@ struct OnboardingGlassGroup<Content: View>: View {
     }
 }
 
-/// A small floating panel inside an illustration, standing in for a macOS
-/// banner, settings group, or sheet. The three approval cards share its
-/// radius and inset, so their panels line up side by side.
 private struct MiniPanel: ViewModifier {
     static let inset: CGFloat = 8
 
@@ -68,7 +55,6 @@ private struct MiniPanel: ViewModifier {
     }
 }
 
-/// A grey bar standing in for text the illustration does not spell out.
 private struct Skeleton: View {
     var width: CGFloat?
     var height: CGFloat = 4
@@ -93,8 +79,6 @@ private struct AppIconImage: View {
 
 // MARK: - Approve step cards
 
-/// One preview card: an illustration with a caption. The current card is
-/// outlined in the accent color; finished cards dim and gain a check mark.
 struct ApprovalPreviewCard<Art: View>: View {
     let caption: String
     let state: HelperApprovalTracker.CardState
@@ -103,8 +87,7 @@ struct ApprovalPreviewCard<Art: View>: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            // The check mark is part of the glass view's content: a sibling
-            // drawn outside it would sit under the container's glass layer.
+            // Part of the glass view's content: a sibling drawn outside it would sit under the container's glass layer.
             ZStack(alignment: .topTrailing) {
                 art()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -122,8 +105,7 @@ struct ApprovalPreviewCard<Art: View>: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 108)
-            // The outline is glass content too; applied after the glass,
-            // it drew under the container's glass layer and never showed.
+            // Glass content too: applied after the glass, the outline draws under the container's glass layer.
             .overlay(
                 RoundedRectangle(cornerRadius: OnboardingMetrics.cardCornerRadius, style: .continuous)
                     .strokeBorder(Color.accentColor, lineWidth: state == .current ? 1.5 : 0)
@@ -143,8 +125,6 @@ struct ApprovalPreviewCard<Art: View>: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        // Eases the outline, dimming and check mark in with each step,
-        // at the same pace as the setup window's step changes.
         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: state)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(caption)
@@ -160,9 +140,6 @@ struct ApprovalPreviewCard<Art: View>: View {
     }
 }
 
-/// Card 1: the "Background Items Added" banner macOS posts after a fresh
-/// registration. The banner's body text has no Apple source, so it stays a
-/// skeleton.
 struct NotificationBannerArt: View {
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
@@ -178,16 +155,12 @@ struct NotificationBannerArt: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
-        // Full width, so the banner keeps the same inset as its neighbors.
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(MiniPanel())
         .padding(.horizontal, MiniPanel.inset)
     }
 }
 
-/// Card 2: the switch section with Ping Warden's row. While this is the
-/// current step the switch shows the motion to make, unless Reduce Motion
-/// is on.
 struct SwitchSectionArt: View {
     let sectionName: String
     let animatesHint: Bool
@@ -271,7 +244,6 @@ struct SwitchSectionArt: View {
     }
 }
 
-/// A miniature switch, green when on.
 struct MiniSwitch: View {
     let isOn: Bool
 
@@ -288,7 +260,6 @@ struct MiniSwitch: View {
     }
 }
 
-/// Card 3: the authentication sheet that confirms the change.
 struct AuthenticationSheetArt: View {
     var body: some View {
         VStack(spacing: 5) {
@@ -316,8 +287,6 @@ struct AuthenticationSheetArt: View {
 
 // MARK: - Latency illustration
 
-/// Illustrative ping samples over 30 seconds, not measurements: a steady
-/// baseline near 25 ms, and the same baseline with three AWDL spikes.
 enum LatencyIllustrationData {
     static let sampleCount = 40
     static let maximum: Double = 160
@@ -359,7 +328,6 @@ private struct LatencyLine: Shape {
     }
 }
 
-/// Ping with AWDL active against Ping Protection on, on one scale.
 struct LatencyIllustration: View {
     let showsProtection: Bool
 
@@ -372,8 +340,6 @@ struct LatencyIllustration: View {
                 GeometryReader { geometry in
                     ZStack(alignment: .topTrailing) {
                         ForEach(gridValues, id: \.self) { value in
-                            // Right-aligned, so every label sits the same
-                            // distance from the plot, as on the dashboard.
                             Text("\(Int(value))")
                                 .font(.system(size: 9).monospacedDigit())
                                 .foregroundStyle(.secondary)
@@ -442,7 +408,6 @@ struct LatencyIllustration: View {
 
 // MARK: - Done step
 
-/// A filled circle whose check mark draws itself, or an X for a failure.
 struct DrawnStatusMark: View {
     enum Kind {
         case success
@@ -497,8 +462,6 @@ struct DrawnStatusMark: View {
     }
 }
 
-/// A slice of the menu bar with Ping Warden's icon highlighted, so the
-/// person knows where the app lives after setup.
 struct MenuBarHint: View {
     let protectionOn: Bool
 

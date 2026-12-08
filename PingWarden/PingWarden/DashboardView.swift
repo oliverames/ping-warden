@@ -2,9 +2,6 @@
 //  DashboardView.swift
 //  PingWarden
 //
-//  Network quality dashboard for cloud gaming.
-//  Shows real-time ping, graphs, and AWDL intervention stats.
-//
 //  Copyright (c) 2025-2026 Oliver Ames. All rights reserved.
 //  Licensed under the MIT License.
 //
@@ -97,18 +94,11 @@ private enum DashboardLayout {
     static let cardCornerRadius: CGFloat = 10
     static let cardPadding: CGFloat = 18
     static let sectionSpacing: CGFloat = 12
-    /// A regular push button's height, the tallest control in a card header.
     static let headerControlHeight: CGFloat = 24
 }
 
-/// The dashboard's one set of status colors: latency bands, protection
-/// state, intervention attempts and timeline events all draw from it, so
-/// a green or orange means the same shade everywhere on the page.
 private enum LatencyPalette {
-    // Light variants are darker so they hit WCAG AA (>=4.5:1) against
-    // .regularMaterial; dark variants keep the original vivid palette which
-    // already met AA against dark material backgrounds. Verified with
-    // python contrast calc, 2026-05-27. See PR for the table.
+    // Light variants are darker to hit WCAG AA (>=4.5:1) against .regularMaterial.
     static let excellent = adaptive(light: (0.00, 0.46, 0.12), dark: (0.30, 0.85, 0.45))
     static let good      = adaptive(light: (0.50, 0.37, 0.00), dark: (1.00, 0.80, 0.20))
     static let fair      = adaptive(light: (0.65, 0.26, 0.00), dark: (1.00, 0.55, 0.20))
@@ -121,8 +111,6 @@ private enum LatencyPalette {
         return poor
     }
 
-    /// Probe-failure share for a session. Cloud gaming tolerates almost no
-    /// loss, so 1% already reads as fair and 5% as poor.
     static func forPacketLoss(_ percent: Double) -> Color {
         if percent < 1 { return excellent }
         if percent < 5 { return fair }
@@ -148,7 +136,6 @@ private enum LatencyPalette {
 }
 
 private extension View {
-    /// Share the system glass material across the dashboard's card surfaces.
     func dashboardCardStyle() -> some View {
         self
             .padding(DashboardLayout.cardPadding)
@@ -156,8 +143,6 @@ private extension View {
             .modifier(DashboardCardBackground())
     }
 
-    /// A header with no button keeps the height of one that has a button,
-    /// so every card's title sits the same distance below its top edge.
     func dashboardCardHeader() -> some View {
         frame(minHeight: DashboardLayout.headerControlHeight)
     }
@@ -192,9 +177,6 @@ struct DashboardSettingsContent: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // A Dashboard left open behind a fullscreen game kept redrawing
-        // every sample. The probe keeps running for history and recaps;
-        // only the redraw waits until the window can be seen again.
         .background(WindowVisibilityReader { visible in
             viewModel.setPresentationVisible(visible)
         })
@@ -210,20 +192,14 @@ struct DashboardSettingsContent: View {
         VStack(alignment: .leading, spacing: DashboardLayout.sectionSpacing) {
             ProtectedSessionCard(coordinator: sessionCoordinator)
 
-            // Current Status Card
             StatusCard(viewModel: viewModel)
 
-            // Ping Graph
             PingGraphCard(viewModel: viewModel, chart: viewModel.chart)
 
-            // Latency Timeline
             LatencyTimelineCard(viewModel: viewModel)
 
-            // AWDL Interventions Card
             InterventionsCard(viewModel: viewModel)
 
-            // Which target the numbers above describe; editing lives in
-            // Settings → Targets so the dashboard stays a read-out.
             TargetSummaryCard(viewModel: viewModel)
         }
     }
@@ -235,9 +211,6 @@ extension Notification.Name {
 
 // MARK: - Targets Settings Content
 
-/// Settings → Targets. Owns its own view model like the dashboard does. It
-/// shows no live latency, so its model starts without driving the shared
-/// ping monitor or polling the helper.
 struct TargetsSettingsContent: View {
     @StateObject private var viewModel = DashboardViewModel()
 
@@ -254,9 +227,6 @@ struct TargetsSettingsContent: View {
 
 // MARK: - Window visibility
 
-/// Reports whether the window hosting this view can be seen: on screen and
-/// not covered, not in the Dock, and its app not hidden. SwiftUI's
-/// onAppear and onDisappear do not fire for any of those.
 private struct WindowVisibilityReader: NSViewRepresentable {
     let onChange: (Bool) -> Void
 
@@ -382,8 +352,6 @@ struct ProtectedSessionCard: View {
             } else {
                 licenseOffer
 
-                // A license is required to start a protected session, not to
-                // read, share or remove recaps the user already owns.
                 if coordinator.latestSummary != nil || !coordinator.history.isEmpty {
                     DisclosureGroup("Previous Latency Sessions") {
                         savedSessions
@@ -393,8 +361,6 @@ struct ProtectedSessionCard: View {
                 }
             }
 
-            // History actions remain available without a license, so their
-            // errors must also remain visible outside the entitlement branch.
             if let error = coordinator.lastError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -645,8 +611,6 @@ private struct SessionRecapView: View {
         )
     }
 
-    /// The header grades the session instead of always showing a green
-    /// check, which read as success after a poor session.
     private var outcomeSymbol: String {
         switch outcome {
         case .noMeasurements: return "questionmark.circle"
@@ -709,8 +673,6 @@ private struct SessionMetric: View {
     let label: String
     let value: String
     var helpText: String? = nil
-    /// Same palette the Network Quality card uses, so a bad session reads
-    /// as bad at a glance. Nil keeps the neutral weight (Duration, Intervention Attempts).
     var tint: Color? = nil
 
     var body: some View {
@@ -755,7 +717,6 @@ struct StatusCard: View {
     @ScaledMetric(relativeTo: .largeTitle) private var heroPingSize: CGFloat = 48
 
     var body: some View {
-        // Read once per redraw; each read assembles the whole policy state.
         let isProtectionActive = protectionExperience.policyState.effectiveProtectionEnabled
 
         VStack(alignment: .leading, spacing: 14) {
@@ -764,7 +725,6 @@ struct StatusCard: View {
                 .dashboardCardHeader()
 
             ViewThatFits(in: .horizontal) {
-                // Fixed vertically so the divider spans the taller column.
                 HStack(alignment: .top, spacing: 24) {
                     currentPingBlock
                         .frame(minWidth: 120, alignment: .leading)
@@ -788,8 +748,6 @@ struct StatusCard: View {
     private var currentPingBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
-                // Holds the height of a reading, so the card and everything
-                // below it stay put while measuring or when a probe fails.
                 VStack(alignment: .leading, spacing: 8) {
                     Text("00")
                         .font(.system(size: heroPingSize, weight: .bold, design: .rounded))
@@ -834,9 +792,6 @@ struct StatusCard: View {
                     .accessibilityLabel("Ping target unreachable")
 
             case true?:
-                // ViewThatFits falls back to stacking the unit below the number
-                // when the @ScaledMetric hero font grows past the card width
-                // (AX5 + narrow Settings windows).
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         pingValueText
@@ -931,13 +886,8 @@ struct MetricRow: View {
     var tint: Color = .primary
     var useMonospacedValue: Bool = true
 
-    /// Label-column width tracks the .caption font's Dynamic Type. At AX5
-    /// the labels ("Probe Failures", "Average") need roughly 2x the room they
-    /// do at default size; the previous fixed 74pt truncated long ones.
     @ScaledMetric(relativeTo: .caption) private var labelColumnWidth: CGFloat = 74
 
-    /// Room for a four-digit reading ("1250 ms"), so a longer Worst value
-    /// during a spike doesn't push the second column sideways.
     @ScaledMetric(relativeTo: .callout) private var valueColumnWidth: CGFloat = 52
 
     var body: some View {
@@ -967,17 +917,12 @@ struct MetricRow: View {
 // MARK: - Ping Graph Card
 
 struct PingGraphCard: View {
-    /// Not observed: the card only writes the timeframe through it. Chart
-    /// data arrives through `chart`, which publishes at about one bucket's
-    /// width, so a sample that changes nothing on the chart does not make
-    /// Swift Charts diff every mark again.
     let viewModel: DashboardViewModel
     @ObservedObject var chart: PingChartModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var emptyChartIconSize: CGFloat = 36
 
-    // Static, so rebuilding this view for a parent redraw leaves its stored
-    // fields identical and SwiftUI can skip the chart body.
+    // Static, so SwiftUI can skip the chart body when a parent redraws.
     private static let timeframeOptions: [(minutes: Int, label: String)] = [
         (1, "1 min"),
         (5, "5 min"),
@@ -986,9 +931,6 @@ struct PingGraphCard: View {
         (60, "1 hour")
     ]
 
-    /// The line stays neutral; color marks the points by latency band. A
-    /// line tinted by its newest sample drew earlier spikes in whatever
-    /// color the latest reading happened to be.
     private static let lineColor = Color.secondary
 
     var body: some View {
@@ -1002,8 +944,6 @@ struct PingGraphCard: View {
 
                     Spacer(minLength: 12)
 
-                    // Ends at the card's trailing edge like every other
-                    // header control, instead of centering in its frame.
                     timeframePicker
                         .frame(maxWidth: 390, alignment: .trailing)
                 }
@@ -1031,8 +971,6 @@ struct PingGraphCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                // The chart's height, so the card keeps its size when the
-                // first sample arrives.
                 .frame(height: 190)
                 .frame(maxWidth: .infinity)
             } else {
@@ -1080,9 +1018,6 @@ struct PingGraphCard: View {
                 )
                 .foregroundStyle(LatencyPalette.forLatency(latestPoint.latencyMs))
                 .symbolSize(42)
-                // No value label: inside the glass card it drew as a
-                // clipped sliver or not at all, and the Network Quality
-                // card directly above already shows the current reading.
             }
 
             ForEach(snapshot.events) { event in
@@ -1107,16 +1042,10 @@ struct PingGraphCard: View {
         .chartXScale(domain: snapshot.windowStart...snapshot.windowEnd)
         .chartYScale(domain: 0...snapshot.yUpperBound)
         .chartXAxis {
-            // Clock-aligned ticks keep the same Date values from one redraw
-            // to the next; see ChartTimeAxis for why that matters.
             AxisMarks(values: snapshot.tickDates) { value in
                 AxisGridLine()
                 AxisTick()
                 if let date = value.as(Date.self) {
-                    // The plot runs to the card's edge, so a tick in the
-                    // last 15% of the window has no room for a label to its
-                    // right; that one sits to the left of its tick instead
-                    // of being dropped.
                     let nearTrailingEdge = snapshot.windowEnd.timeIntervalSince(date)
                         < TimeInterval(snapshot.timeframeMinutes * 60) * 0.15
                     AxisValueLabel(anchor: nearTrailingEdge ? .topTrailing : nil) {
@@ -1162,11 +1091,6 @@ struct PingGraphCard: View {
         return "No successful ping samples in last \(timeframeLabel(for: snapshot.timeframeMinutes))."
     }
 
-    /// Summary read by VoiceOver instead of the chart's default mark-by-mark
-    /// announcements. Designed to give a sighted-equivalent snapshot in one
-    /// breath: how many samples, current value, average, peak, and whether
-    /// any timeline events occurred during the window. Counts come from the
-    /// raw samples, not the thinned chart points.
     private var chartAccessibilityValue: String {
         let summary = chart.snapshot.summary
         let timeframe = timeframeLabel(for: chart.snapshot.timeframeMinutes)
@@ -1206,9 +1130,6 @@ struct PingGraphCard: View {
         (100, "Poor", LatencyPalette.poor)
     ]
 
-    /// The latency bands on one row and the chart's markers on the next,
-    /// at every width that fits them; an adaptive grid split the bands and
-    /// left a marker alone on a third row in narrow windows.
     private var legend: some View {
         ViewThatFits(in: .horizontal) {
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
@@ -1224,8 +1145,6 @@ struct PingGraphCard: View {
         .font(.caption)
     }
 
-    /// Each swatch matches its mark: dots for latency points, a dot for a
-    /// failed probe, and a dashed line for timeline events.
     @ViewBuilder
     private var latencyBandLegendItems: some View {
         LegendItem(color: LatencyPalette.excellent, label: "Excellent", range: "<20 ms")
@@ -1242,8 +1161,7 @@ struct PingGraphCard: View {
     }
 
     private var timeframePicker: some View {
-        // The picker's own title is its VoiceOver label; a second
-        // accessibilityLabel made VoiceOver read both.
+        // The picker's own title is its VoiceOver label; a second accessibilityLabel reads both.
         Picker(
             "Ping history timeframe",
             selection: Binding(
@@ -1320,7 +1238,6 @@ private struct ChartEventLegendItem: View {
     }
 }
 
-/// A short vertical line, drawn dashed to match the chart's event rules.
 private struct DashedRuleSwatch: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
@@ -1330,9 +1247,6 @@ private struct DashedRuleSwatch: Shape {
     }
 }
 
-/// VoiceOver chart descriptor for `PingGraphCard`. Provides rotor-navigable
-/// access to the ping time series so VoiceOver users can browse individual
-/// samples instead of relying solely on the summary `accessibilityValue`.
 private struct PingChartDescriptor: AXChartDescriptorRepresentable {
     let probeResults: [PingMonitor.PingResult]
     let timeframeMinutes: Int
@@ -1461,7 +1375,6 @@ struct InterventionsCard: View {
     @State private var repairError: String?
 
     var body: some View {
-        // Read once per redraw; each read assembles the whole policy state.
         let state = protectionExperience.policyState
         let toggleAction = ProtectionExperiencePolicy.toggleAction(for: state, now: Date())
         let isProtectionActive = state.effectiveProtectionEnabled
@@ -1472,8 +1385,6 @@ struct InterventionsCard: View {
                 Text("Ping Protection")
                     .font(.headline)
                 Spacer()
-                // Bordered, not prominent: Start Session is the page's
-                // primary action, and two prominent buttons competed.
                 Button(toggleAction.buttonTitle) {
                     changeProtectionState()
                 }
@@ -1502,9 +1413,7 @@ struct InterventionsCard: View {
             }
 
             ViewThatFits(in: .horizontal) {
-                // 245 + 32 + 320 = 597 points, inside the default window's
-                // 624-point card. No trailing Spacer: its share of the
-                // spacing pushed this past the card and left it stacked.
+                // 245 + 32 + 320 = 597 points, inside the default window's 624-point card.
                 HStack(alignment: .center, spacing: 32) {
                     interventionCountBlock
                         .frame(width: 245, alignment: .leading)
@@ -1523,8 +1432,6 @@ struct InterventionsCard: View {
         .dashboardCardStyle()
     }
 
-    /// The visible titles are short ("Turn On"); VoiceOver hears what they
-    /// turn on.
     private static func accessibilityTitle(for action: ProtectionExperiencePolicy.ToggleAction) -> String {
         switch action {
         case .finishSetup: return "Finish Ping Protection Setup"
@@ -1533,8 +1440,6 @@ struct InterventionsCard: View {
         }
     }
 
-    /// Offers the helper repair from Advanced settings right where the
-    /// not-responding error appears.
     private func repairRow(helperIsSilent: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if helperIsSilent {
@@ -1572,11 +1477,6 @@ struct InterventionsCard: View {
         }
     }
 
-    /// The same repair path as the menu and Settings → Advanced: check that
-    /// the helper answers and reconcile current protection policy, or open
-    /// the setup window's approval step when it must be approved again. The
-    /// coordinator owns single-flight and the reassertion deferral, and a
-    /// pause, running session or newer Off still wins over any saved preference.
     private func repairHelper() {
         repairError = nil
         Task { @MainActor in
@@ -1593,13 +1493,9 @@ struct InterventionsCard: View {
         }
     }
 
-    /// Shares the menu's toggle decision, so the button's title and its
-    /// action always agree.
     private func changeProtectionState() {
         switch protectionExperience.toggleAction() {
         case .finishSetup:
-            // The setup window resumes at the first incomplete step and
-            // explains the approval before macOS shows anything.
             OnboardingPresenter.present(.finishSetup)
         case .turnOn:
             Task {
@@ -1618,9 +1514,6 @@ struct InterventionsCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            // ViewThatFits drops the attempt caption below
-            // the hero count when the @ScaledMetric font + caption width
-            // would overflow the card (AX5 + narrow windows).
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     interventionCountText
@@ -1653,8 +1546,6 @@ struct InterventionsCard: View {
     private func interventionStatusBlock(isProtectionActive: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if viewModel.interventionCount > 0 {
-                // Green like the count beside it and the timeline's
-                // intervention marker.
                 Label("Intervention attempts recorded", systemImage: "arrow.counterclockwise")
                     .font(.subheadline)
                     .foregroundStyle(LatencyPalette.excellent)
@@ -1682,7 +1573,6 @@ struct InterventionsCard: View {
     }
 }
 
-/// Recessed callout styling within native dashboard content cards.
 struct InnerCalloutBackground: ViewModifier {
     let cornerRadius: CGFloat
     let fallbackOpacity: Double
@@ -1748,8 +1638,6 @@ struct ServerSelectionSettingsSection: View {
                 }
             }
 
-            // A titled row with its button laid out like the Settings rows
-            // that use LabeledContent, so it matches their height.
             LabeledContent {
                 Button {
                     viewModel.autoSelectNearestEndpoint()
@@ -1815,11 +1703,6 @@ struct ServerSelectionSettingsSection: View {
 
 // MARK: - Custom Ping Targets Settings
 
-/// Lets the user add their own ping targets (issue #29). Persists through
-/// `DashboardViewModel.addCustomTarget` / `removeCustomTarget` so the same
-/// validation path runs whether input comes from this UI or from a future
-/// import/config-file flow. Removal is undoable (Edit > Undo Remove Target)
-/// instead of asking for confirmation.
 struct CustomServersSettingsSection: View {
     private enum Field: Hashable {
         case name
@@ -1873,9 +1756,6 @@ struct CustomServersSettingsSection: View {
                     .accessibilityLabel("Target host")
 
                 LabeledContent("Port") {
-                    // The title is the field's VoiceOver label and 53 only
-                    // the placeholder; the old title-as-placeholder read
-                    // "53, Port".
                     TextField("Port", text: $newPortText, prompt: Text("53"))
                         .textFieldStyle(.roundedBorder)
                         .labelsHidden()

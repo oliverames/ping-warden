@@ -5,7 +5,6 @@ final class LicenseReminderPolicyTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_780_000_000)
     private var deadline: Date { start.addingTimeInterval(LicensePolicy.grandfatherInterval) }
 
-    /// Day 60 leaves 30 days; day 83 leaves 7. Those are the two thresholds.
     private func due(day: Double, eligible: Bool = true, lastDay: Double? = nil) -> Bool {
         LicenseReminderPolicy.isDue(now: start.addingTimeInterval(day * 86400), deadline: deadline,
             eligible: eligible, lastPresentedAt: lastDay.map { start.addingTimeInterval($0 * 86400) })
@@ -34,7 +33,6 @@ final class LicenseReminderPolicyTests: XCTestCase {
     }
 
     func testMissedThresholdsCollapseIntoOneReminder() {
-        // Never presented, first launch late in the window: one reminder, not two.
         XCTAssertTrue(due(day: 85))
         XCTAssertFalse(due(day: 86, lastDay: 85))
     }
@@ -47,7 +45,6 @@ final class LicenseReminderPolicyTests: XCTestCase {
     }
 
     func testLegacyInstallsUseOriginalTransitionStart() {
-        // No stored timestamp still anchors to the grant, never to a fresh window.
         XCTAssertFalse(due(day: 3))
         XCTAssertTrue(due(day: 60))
     }

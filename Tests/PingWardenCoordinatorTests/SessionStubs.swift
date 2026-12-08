@@ -1,8 +1,5 @@
 import Foundation
 
-// Latency-session fixture. The real ProtectedSessionCoordinator is not
-// compiled here because its store writes to Application Support and its
-// probes use the network.
 enum ProtectedSessionTrigger: String, Sendable { case manual, gameMode }
 enum ProtectedSessionEndReason: String, Sendable {
     case endedByUser, protectionTurnedOff, protectionPaused, gameModeEnded, applicationTerminated, protectionFailed, unknown

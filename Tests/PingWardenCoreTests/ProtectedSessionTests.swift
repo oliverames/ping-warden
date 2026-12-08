@@ -284,7 +284,6 @@ final class ProtectedSessionStoreTests: XCTestCase {
         XCTAssertTrue(quarantined[0].lastPathComponent.hasSuffix(".json"))
         XCTAssertEqual(try Data(contentsOf: quarantined[0]), corruptBytes)
 
-        // A second save works normally and does not create another quarantine file.
         XCTAssertNoThrow(try store.save(makeSummary(minute: 2)))
         XCTAssertEqual(try corruptFiles(in: directory).count, 1)
     }

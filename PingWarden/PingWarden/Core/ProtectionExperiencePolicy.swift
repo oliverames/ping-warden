@@ -16,11 +16,8 @@ enum ProtectionExperiencePolicy {
         var sessionTrigger: ProtectedSessionTrigger?
         var pauseUntil: Date?
         var licenseAllowsProtection: Bool
-        /// The monitor holds a protection request, confirmed or reconnecting.
         var protectionRequested: Bool
-        /// A protection command is waiting on the helper's reply.
         var commandInFlight: Bool
-        /// False once the helper has gone unanswered, until it replies again.
         var helperResponding: Bool
 
         init(
@@ -48,9 +45,6 @@ enum ProtectionExperiencePolicy {
         }
     }
 
-    /// What the one protection toggle does. The menu item, the Dashboard
-    /// button, and their titles all derive from this, so a control can
-    /// never be labeled "Turn Off" while it turns protection on.
     enum ToggleAction: Equatable, Sendable {
         case finishSetup
         case turnOn
@@ -108,14 +102,9 @@ enum ProtectionExperiencePolicy {
         return state.persistentProtectionEnabled || sessionRequiresProtection(state.sessionPhase)
     }
 
-    /// What launch does with a saved intent before the normal reconcile.
     enum LaunchIntentAction: Equatable, Sendable {
-        /// Nothing beyond the reconcile, which runs once the helper is known.
         case none
-        /// The entitlement is gone, so the saved intent is cleared.
         case clearIntentForLicense
-        /// No approved helper yet. The intent waits for Finish Setup;
-        /// enabling would open Login Items with no action from the person.
         case waitForSetup
     }
 
@@ -129,8 +118,6 @@ enum ProtectionExperiencePolicy {
         return helperRegistered ? .none : .waitForSetup
     }
 
-    /// Protection is on, being restored, or wanted: the toggle turns it off.
-    /// Otherwise, including during a pause, the toggle turns it on.
     static func toggleAction(for state: State, now: Date) -> ToggleAction {
         guard state.helperAvailable else { return .finishSetup }
         let protectionOnOrPending = state.effectiveProtectionEnabled
@@ -200,9 +187,6 @@ enum ProtectionExperiencePolicy {
             break
         }
 
-        // "Turning On" and "Turning Off" describe a command awaiting the
-        // helper. Without one, a mismatch is reported as it stands so a
-        // silent helper cannot leave the menu promising progress forever.
         if desiredProtection && !state.effectiveProtectionEnabled {
             if state.commandInFlight {
                 return "Status: Turning On Protection"

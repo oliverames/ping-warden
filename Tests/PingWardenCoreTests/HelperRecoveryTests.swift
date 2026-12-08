@@ -15,8 +15,6 @@ final class HelperRecoveryTests: XCTestCase {
     }
 
     func testInterfaceFlagsIgnoreLookalikeFlags() {
-        // POINTOPOINT and similar names contain other flags' letters; only an
-        // exact UP token counts.
         XCTAssertEqual(
             HelperRecovery.interfaceIsUp(flagsLine: "awdl0: flags=8810<POINTOPOINT,SIMPLEX,MULTICAST> mtu 1484"),
             false
@@ -30,8 +28,6 @@ final class HelperRecoveryTests: XCTestCase {
     }
 
     func testOffSucceedsWithoutHelperOnlyWhenNothingWasHeldAndAWDLIsUp() {
-        // A fresh install whose first enable timed out has nothing held;
-        // turning off must not then depend on the silent helper.
         XCTAssertTrue(HelperRecovery.offSatisfiedWithoutHelper(
             wasRequested: false, wasActive: false, enablePending: false, interfaceUp: true
         ))
@@ -124,7 +120,6 @@ final class HelperRecoveryTests: XCTestCase {
         let suiteName = TestDefaultsSuite.name("PingWardenHelperRecoveryTests")
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        // The app treats a registered helper that never answers as not set up.
         let state = WelcomePresentationState(defaults: defaults)
         XCTAssertTrue(state.shouldPresentAutomatically(helperIsRegistered: false))
         state.markPresented()

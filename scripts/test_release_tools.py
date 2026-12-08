@@ -347,7 +347,6 @@ class AppcastTests(unittest.TestCase):
             self.assertEqual(len(ET.parse(stable).findall("channel/item")), 1)
 
     def test_rewrite_drops_signature_trailer_and_release_re_signs_both_feeds(self):
-        # ElementTree drops comments, so the rewrite removes the old trailer.
         with tempfile.TemporaryDirectory() as directory:
             stable, beta, entry = (Path(directory) / name for name in ("appcast.xml", "appcast-beta.xml", "item.xml"))
             ET.ElementTree(self.item("4.0.2", "40002")).write(entry)
@@ -359,7 +358,6 @@ class AppcastTests(unittest.TestCase):
             for feed in (stable, beta):
                 self.assertNotIn("sparkle-signatures", feed.read_text())
 
-        # So release.sh must sign both feeds after every rewrite, under set -e.
         script = (Path(__file__).resolve().parents[1] / "PingWarden" / "PingWarden" / "release.sh").read_text()
         self.assertIn("set -euo pipefail", script)
         rewrite = '"$PYTHON_BIN" "$APPCAST_UPDATER" "${APPCAST_ARGS[@]}"'
@@ -376,7 +374,6 @@ class AppcastTests(unittest.TestCase):
         between = script[rewrite_at + len(rewrite):loop_at]
         self.assertNotIn("APPCAST", between.replace('rm -f "$INSERT_FILE"', ""),
                          "nothing may touch the feeds between the rewrite and signing")
-        # The only other updater call is the read-only build check.
         other_calls = [line for line in script.splitlines()
                        if '"$APPCAST_UPDATER"' in line and rewrite not in line]
         self.assertEqual(other_calls, ['"$PYTHON_BIN" "$APPCAST_UPDATER" "${BUILD_CHECK_ARGS[@]}"'])
@@ -414,14 +411,12 @@ class PublishedFeedGuardTests(unittest.TestCase):
             origin, publisher, repo = root / "origin.git", root / "publisher", root / "repo"
             env_args = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
             self.git("init", "--quiet", "--bare", str(origin), cwd=root)
-            # Publish a gh-pages branch, as release.sh step 8 does.
             self.git("init", "--quiet", str(publisher), cwd=root)
             (publisher / "appcast.xml").write_text(self.feed(*published_stable))
             (publisher / "appcast-beta.xml").write_text(self.feed(*published_beta))
             self.git("add", "appcast.xml", "appcast-beta.xml", cwd=publisher)
             self.git(*env_args, "commit", "--quiet", "-m", "feeds", cwd=publisher)
             self.git("push", "--quiet", str(origin), "HEAD:refs/heads/gh-pages", cwd=publisher)
-            # The release checkout carries its own committed feeds.
             self.git("init", "--quiet", str(repo), cwd=root)
             self.git("remote", "add", "origin", str(origin), cwd=repo)
             (repo / "appcast.xml").write_text(self.feed(*local_stable))
@@ -442,7 +437,6 @@ class PublishedFeedGuardTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
 
     def test_missing_stable_item_fails_and_names_it(self):
-        # The 2026-10-13 incident: a branch cut before the 4.3.3 appcast commit.
         stale = self.STABLE[1:]
         result = self.run_guard(self.STABLE, self.BETA, stale, self.BETA[:1] + stale)
         self.assertNotEqual(result.returncode, 0)
@@ -466,7 +460,6 @@ class PublishedFeedGuardTests(unittest.TestCase):
         guard = script.index('verify_local_appcasts_cover_published "$REPO_ROOT" origin')
         self.assertLess(guard, script.index("xcodebuild archive"))
         self.assertLess(guard, script.index('"$NOTARIZE_SCRIPT" "$VERSION"'))
-        # Step 8 checks again right before it overwrites the live feeds.
         publish = script.index('cp "$STABLE_APPCAST" "$PUBLISH_DIR/appcast.xml"')
         self.assertLess(script.rindex("verify_local_appcasts_cover_published", 0, publish),
                         publish)
@@ -482,9 +475,6 @@ class GumroadContentTests(unittest.TestCase):
             self.assertEqual(api.call_count, 2)
 
     def test_default_upload_wait_covers_slow_gumroad_processing(self):
-        # 4.1.8 (2026-09-14): a 60-second window failed the release's last step
-        # while Gumroad was still settling the file. Keep the default at five
-        # minutes or more, and keep the override arithmetic honest.
         self.assertGreaterEqual(gumroad.DEFAULT_WAIT_SECONDS, 300)
         default_attempts = gumroad.wait_for_upload.__defaults__[0]
         self.assertGreaterEqual(default_attempts * gumroad.POLL_DELAY_SECONDS, gumroad.DEFAULT_WAIT_SECONDS)

@@ -1,12 +1,3 @@
-//
-//  DashboardPresentationTests.swift
-//  PingWardenCoreTests
-//
-//  The Dashboard's pure presentation rules: clock-aligned axis ticks,
-//  bucketed chart data, the hidden-window redraw gate, recap grading, the
-//  probe's poll slices, and undoing a custom target removal.
-//
-
 import Foundation
 import XCTest
 @testable import PingWardenCore
@@ -28,7 +19,6 @@ private func bucketed(_ samples: [Sample], bucketSeconds: TimeInterval) -> [Samp
 }
 
 final class ChartTimeAxisTests: XCTestCase {
-    // A fixed instant that is not on any tick boundary.
     private let reference = Date(timeIntervalSince1970: 1_790_000_007.25)
 
     func testTicksAreIdenticalAcrossRendersOneSecondApart() {
@@ -91,11 +81,9 @@ final class ChartDownsamplingTests: XCTestCase {
     func testOlderPointsStayPutWhenTheWindowSlides() {
         let bucket = ChartDownsampling.bucketSeconds(forTimeframeMinutes: 60)
         let samples = steadySamples(count: 3_601, from: origin)
-        // One more sample arrives and the oldest leaves the window.
         let slid = Array(samples.dropFirst()) + steadySamples(count: 1, from: origin.addingTimeInterval(3_601))
         let before = bucketed(samples, bucketSeconds: bucket)
         let after = bucketed(slid, bucketSeconds: bucket)
-        // Every bucket except the two edges must be identical.
         let interiorBefore = Array(before.dropFirst().dropLast())
         let interiorAfter = Array(after.dropFirst().dropLast())
         XCTAssertEqual(interiorBefore.count, interiorAfter.count)
@@ -153,8 +141,6 @@ final class ChartDownsamplingTests: XCTestCase {
         XCTAssertTrue(ChartDownsampling.isRefreshDue(now: now, lastRefresh: nil, bucketSeconds: 10))
         XCTAssertFalse(ChartDownsampling.isRefreshDue(now: now, lastRefresh: now - 2, bucketSeconds: 10))
         XCTAssertTrue(ChartDownsampling.isRefreshDue(now: now, lastRefresh: now - 9.5, bucketSeconds: 10))
-        // One-minute buckets are narrower than any sample interval, so every
-        // sample refreshes.
         let oneMinute = ChartDownsampling.bucketSeconds(forTimeframeMinutes: 1)
         XCTAssertTrue(ChartDownsampling.isRefreshDue(now: now, lastRefresh: now - 1, bucketSeconds: oneMinute))
     }

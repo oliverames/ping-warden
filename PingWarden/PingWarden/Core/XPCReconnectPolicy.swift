@@ -1,16 +1,6 @@
-//
-//  XPCReconnectPolicy.swift
-//  PingWarden
-//
-//  Backoff policy for reconnecting XPC channels.
-//
-
 import Foundation
 
 enum XPCReconnectPolicy {
-    /// Upper bound on the backoff so a large attempt number can never
-    /// produce a multi-day (or, past ~1024 attempts, infinite) delay that
-    /// effectively stops retrying.
     static let maxDelaySeconds: TimeInterval = 30
 
     static func delayForAttempt(_ attempt: Int) -> TimeInterval {

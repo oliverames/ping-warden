@@ -1,10 +1,3 @@
-//
-//  ControlCenterSupport.swift
-//  PingWarden
-//
-//  Centralized capability checks for Control Center widget mode.
-//
-
 import Foundation
 import os.log
 import Security
@@ -13,14 +6,8 @@ import WidgetKit
 #endif
 
 enum ControlCenterSupport {
-    /// Must match `PingWardenControlKind.pingProtection` in the widget target.
     static let pingProtectionControlKind = "PingWardenWidget"
 
-    /// Ask Control Center to re-render the Ping Protection toggle. The main
-    /// app must call this whenever the monitoring intent or effective state
-    /// changes — the widget only re-reads shared defaults when reloaded, so
-    /// without this a menu-bar or Game Mode toggle leaves the Control Center
-    /// toggle displaying stale state indefinitely.
     static func reloadPingProtectionControl() {
         #if canImport(WidgetKit)
         if #available(macOS 26.0, *) {
@@ -29,10 +16,6 @@ enum ControlCenterSupport {
         #endif
     }
 
-    /// Reload the control after a recovery point (#101), coalesced with any
-    /// other recovery reload requested in the same short window. Use this
-    /// rather than `reloadPingProtectionControl()` for launch, helper
-    /// recovery, Repair, and wake, which can arrive together.
     @MainActor
     static func requestPingProtectionRefresh(_ trigger: ControlCenterRefreshTrigger) {
         ControlCenterRefresher.shared.request(trigger)
@@ -57,8 +40,6 @@ enum ControlCenterSupport {
             }
         }
 
-        /// Describes the setting. The reason it is unavailable appears once,
-        /// in `footerText`, beside the Unavailable badge.
         var detailText: String {
             InterfaceVisibilityCopy.controlCenterOnlyDetail
         }
@@ -66,8 +47,6 @@ enum ControlCenterSupport {
         var footerText: String {
             switch self {
             case .available:
-                // What each mode hides is explained by
-                // InterfaceVisibilityCopy.interfaceFooter(mode:).
                 return InterfaceVisibilityCopy.addControlInstruction
             case .unsupportedOS:
                 return "Control Center widgets in Ping Warden require macOS 26 or newer."
@@ -83,10 +62,7 @@ enum ControlCenterSupport {
         availabilityForCurrentApp().isAvailable
     }
 
-    /// The signature check costs tens of milliseconds and runs on the main
-    /// thread from window-close and Settings paths. Neither the OS version
-    /// nor the running bundle's signature changes while the process runs;
-    /// an update replaces the bundle and relaunches.
+    // The signature check costs tens of milliseconds and runs on the main thread, so it is cached.
     private static let cachedAvailability = evaluateAvailability()
 
     static func availabilityForCurrentApp() -> Availability {
@@ -126,12 +102,6 @@ enum ControlCenterSupport {
     }
 }
 
-/// Schedules coalesced Control Center reloads for recovery points (#101).
-/// A crashed process cannot reload the control, so the next process does it
-/// at launch, and recovery paths that may not write the effective-state
-/// preference (helper answering again, Repair, wake) do it as well. The
-/// widget's value provider then re-derives the state from the running app
-/// and the live awdl0 flags instead of WidgetKit's cached rendering.
 @MainActor
 final class ControlCenterRefresher {
     static let shared = ControlCenterRefresher()

@@ -327,14 +327,10 @@ final class ProtectedSessionStore: @unchecked Sendable {
         try fileManager.removeItem(at: fileURL)
     }
 
-    /// Loads existing summaries for a save. An undecodable file is moved aside
-    /// (never deleted) so one corrupt history file cannot make every later
-    /// recap save fail. Read errors other than decoding still throw.
     private func loadForSaveUnlocked() throws -> [ProtectedSessionSummary] {
         do {
             return try loadUnlocked()
         } catch is DecodingError {
-            // If the move fails, rethrow rather than overwrite the only copy.
             try quarantineCorruptFileUnlocked()
             return []
         }

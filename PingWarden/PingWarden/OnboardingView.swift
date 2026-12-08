@@ -5,36 +5,20 @@ import SwiftUI
 
 // MARK: - Layout scale
 
-/// One spacing scale for every screen, so gaps read as related or separate
-/// at a glance: 4 inside a label pair, 8 between a title and its line, 16
-/// between items, 24 between groups.
 enum OnboardingSpacing {
     static let tight: CGFloat = 4
     static let small: CGFloat = 8
     static let medium: CGFloat = 16
     static let large: CGFloat = 24
     static let gutter: CGFloat = 40
-    /// The readable column for body text and cards.
     static let column: CGFloat = 420
 }
 
 // MARK: - Window content
 
-/// The setup window: the first-run Welcome (the 4.3 layout), the guided
-/// steps that follow it, Finish Setup, and Repair's approval step. Each
-/// guided screen centers its content vertically between the title bar and
-/// the button row, so no screen strands content at the top or bottom.
 struct OnboardingView: View {
-    /// The window is 540 points wide and as tall as the current screen's
-    /// content, so no screen carries a band of empty space. Shorter screens
-    /// keep a floor height so the window does not jump between steps. The
-    /// floor fits Approve, the tallest step, so the footer buttons stay
-    /// under the pointer from Protection through Done. On a display too
-    /// short for a screen, the window stops at the display's visible height
-    /// and the screen scrolls (PING-WARDEN-D, #144).
     static let width: CGFloat = 540
     static let minimumContentHeight: CGFloat = 420
-    /// Accessibility text sizes scroll inside a window of this height.
     static let accessibilityHeight: CGFloat = 680
 
     @ObservedObject var model: OnboardingModel
@@ -43,9 +27,6 @@ struct OnboardingView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        // The window measures this view and sizes itself, no taller than its
-        // display. A screen that doesn't fit scrolls rather than asking the
-        // window to grow past the display, which looped AppKit's layout.
         ViewThatFits(in: .vertical) {
             sizedContent
             ScrollView { sizedContent }
@@ -53,8 +34,6 @@ struct OnboardingView: View {
         .background(.background)
         .overlay(alignment: .topTrailing) {
             if model.mode == .repair {
-                // Level with the window controls in the transparent title
-                // bar: both centered 16 points from the top.
                 RepairBadge()
                     .padding(.top, 6)
                     .padding(.trailing, 18)
@@ -64,7 +43,6 @@ struct OnboardingView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: model.step)
     }
 
-    /// The current screen at its own height, or the accessibility height.
     private var sizedContent: some View {
         Group {
             if model.step == .welcome {
@@ -85,7 +63,6 @@ struct OnboardingView: View {
         .fixedSize(horizontal: false, vertical: !dynamicTypeSize.isAccessibilitySize)
     }
 
-    /// The current screen, centered in at least the floor height.
     private var steppedContent: some View {
         screen
             .padding(.horizontal, OnboardingSpacing.gutter)
@@ -129,7 +106,6 @@ struct OnboardingView: View {
         .frame(height: 76)
     }
 
-    /// Back, or what closes the window when there is nothing to go back to.
     private var backTitle: String {
         if model.navigator.canGoBack { return "Back" }
         return model.mode == .repair ? "Cancel" : "Not Now"
@@ -236,8 +212,6 @@ struct OnboardingView: View {
 // MARK: - Buttons
 
 private extension View {
-    /// The screen's one primary action: prominent Liquid Glass on macOS 26,
-    /// the bordered prominent style before it.
     @ViewBuilder
     func onboardingPrimary() -> some View {
         let base = self.controlSize(.large).keyboardShortcut(.defaultAction)
@@ -359,9 +333,6 @@ private struct LargeAppIcon: View {
     }
 }
 
-/// The 4.3 Welcome, kept as people know it: icon, title, tagline, three
-/// feature rows, then the setup action area and the crash-report note.
-/// The guided steps start from its setup button.
 private struct WelcomeScreen: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var license = LicenseManager.shared
@@ -403,8 +374,6 @@ private struct WelcomeScreen: View {
         }
     }
 
-    /// The setup action area, as in 4.3: one line about what setup asks
-    /// for, the primary action, Not Now, and the crash-report note.
     private var actionArea: some View {
         VStack(spacing: 14) {
             Text(model.canEnableProtection
@@ -422,8 +391,6 @@ private struct WelcomeScreen: View {
                         welcomeButton("Turn On Ping Protection", prominent: true) { model.continueTapped() }
                             .accessibilityIdentifier("onboarding.continue")
                     } else {
-                        // Without a license, the free dashboard leads and
-                        // setup starts with the license.
                         welcomeButton("Open Dashboard", prominent: true) { model.openDashboardTapped() }
                             .accessibilityIdentifier("onboarding.openDashboard")
                         welcomeButton("Set Up Ping Protection", prominent: false) { model.continueTapped() }
@@ -535,8 +502,6 @@ private struct ProtectionScreen: View {
     }
 }
 
-/// The license field, Activate, and the purchase option share one card,
-/// with the donor note directly beneath it.
 private struct LicenseScreen: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var license = LicenseManager.shared
@@ -547,7 +512,6 @@ private struct LicenseScreen: View {
 
             VStack(alignment: .leading, spacing: OnboardingSpacing.medium) {
                 if model.canEnableProtection {
-                    // Green symbol, plain text, like Settings → License.
                     Label {
                         Text("License active")
                     } icon: {
@@ -583,7 +547,6 @@ private struct LicenseScreen: View {
                     .autocorrectionDisabled()
                     .onSubmit { model.activateLicense() }
                     .accessibilityLabel("License Key")
-                // Regular size, the license field's height.
                 Button {
                     model.activateLicense()
                 } label: {
@@ -657,8 +620,6 @@ private struct ApproveScreen: View {
                 Breadcrumb(levels: SystemSettingsCopy.switchBreadcrumb(osMajorVersion: Self.osMajorVersion(for: tracker.variant)))
             }
 
-            // Tall enough for a title over two lines of detail, so the
-            // window keeps its height as the status changes.
             ApprovalStatusView(line: tracker.statusLine)
                 .frame(minHeight: 50)
 
@@ -666,8 +627,6 @@ private struct ApproveScreen: View {
         }
     }
 
-    /// The breadcrumb follows the tracker's variant so previews can show
-    /// each macOS layout.
     private static func osMajorVersion(for variant: SystemSettingsCopy.Variant) -> Int {
         switch variant {
         case .loginItems: return 14
@@ -677,8 +636,6 @@ private struct ApproveScreen: View {
     }
 }
 
-/// The lock, one sentence, and an inline "More about the helper" link in the
-/// same caption style, wrapping as one paragraph beside the lock.
 private struct TrustCaption: View {
     @Binding var showsHelperInfo: Bool
 
@@ -698,8 +655,6 @@ private struct TrustCaption: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            // Hugs its wrapped lines, so the 400-point frame centers the
-            // lock and text together like everything else on the screen.
             Text(caption)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -753,8 +708,6 @@ private struct ApprovalStatusView: View {
                     case .neutral:
                         EmptyView()
                     }
-                    // The symbol carries the color; colored headline text
-                    // was low contrast in light mode.
                     Text(title)
                         .font(.headline)
                 }
@@ -803,8 +756,6 @@ private struct DoneScreen: View {
     private var copy: OnboardingCopy.Done {
         if model.mode == .repair, let report = model.repairReport,
            report.title != RepairResultCopy.successTitle {
-            // The helper answers, but the current protection change or its
-            // restoration did not finish. Say exactly that.
             return OnboardingCopy.Done(title: report.title, body: report.message, isComplete: false)
         }
         return OnboardingCopy.done(
@@ -852,8 +803,6 @@ private struct RepairFailedScreen: View {
 
 #if DEBUG
 extension OnboardingModel {
-    /// Fixed states for previews and the `--onboarding-preview=` launch
-    /// argument in Debug builds.
     static func previewModel(named name: String) -> OnboardingModel? {
         let modern = SystemSettingsCopy.variant
         func tracker(_ status: HelperRegistrationState, start: Bool = false, at now: TimeInterval = 0,

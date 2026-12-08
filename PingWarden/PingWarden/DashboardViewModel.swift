@@ -1,12 +1,3 @@
-//
-//  DashboardViewModel.swift
-//  PingWarden
-//
-//  State container for DashboardSettingsContent. Consumes shared ping-history
-//  snapshots and owns the timeline event log, intervention counter, and target
-//  selection logic, including auto-selection via TCPProbe.
-//
-
 import Foundation
 import Network
 import SwiftUI
@@ -24,16 +15,8 @@ class DashboardViewModel: ObservableObject {
     )
 
     private(set) var pingHistory: [PingMonitor.PingResult] = []
-    /// One publication per completed probe, after statistics, history, and
-    /// the timeline have all been updated. This avoids several broad SwiftUI
-    /// invalidation passes for the same network sample. The chart publishes
-    /// separately, through `chart`, and less often.
     @Published private(set) var telemetryRevision: UInt64 = 0
-    /// Every recorded event. Not published: appending one while the window
-    /// is hidden must not redraw anything; the next revision carries it.
     private(set) var timelineEvents: [LatencyTimelineEvent] = []
-    /// Events inside the selected timeframe, computed once per update
-    /// instead of on every read during a redraw.
     private(set) var filteredTimelineEvents: [LatencyTimelineEvent] = []
     @Published private(set) var interventionCount: Int = 0
     @Published private(set) var baselineLatencyResults: [String: Double] = [:]
@@ -54,13 +37,8 @@ class DashboardViewModel: ObservableObject {
             guard selectedTargetID != oldValue else { return }
             autoSelectionError = nil
             if !isApplyingProgrammaticSelection {
-                // An explicit user selection supersedes a saved target that
-                // is still waiting for its async source (gateway/GFN zones).
                 pendingSavedTargetID = nil
             }
-            // Never overwrite the persisted selection with a temporary
-            // fallback while the saved target is still pending — otherwise a
-            // saved GFN zone (or gateway) never survives a relaunch.
             if pendingSavedTargetID == nil {
                 userDefaults.set(selectedTargetID, forKey: DashboardConfig.selectedTargetKey)
             }
@@ -87,30 +65,18 @@ class DashboardViewModel: ObservableObject {
     @Published private(set) var gfnRefreshError: String?
     @Published private(set) var customTargets: [CustomPingTarget] = []
 
-    /// `nil` means the current target has not returned its first probe yet.
-    /// Keeping failure distinct from a numeric zero lets the dashboard say
-    /// "Measuring" or "Target Unreachable" instead of presenting 0 ms as a
-    /// real latency measurement.
     private(set) var latestProbeSucceeded: Bool?
     private(set) var hasSuccessfulProbe = false
 
-    /// Chart data, published at about one bucket's width rather than once
-    /// per sample. See `refreshChartIfDue(force:)`.
     let chart = PingChartModel(timeframeMinutes: 15)
 
     private let pingMonitor = PingMonitor.shared
     private let telemetryConsumerID = UUID()
     private var telemetryObserverToken: UUID?
     nonisolated(unsafe) private var interventionSubscription: UUID?
-    /// Whether this instance drives the shared probe. The Targets pane
-    /// shows no live telemetry, so it starts without it.
     private var includesTelemetry = true
-    /// Skips redraw work while the Dashboard window cannot be seen.
     private var visibilityGate = DeferredRefreshGate()
     private var lastChartRefresh: Date?
-    /// The undo manager that holds removal actions targeting this model.
-    /// Undo keeps an unowned reference to its target, so the actions are
-    /// cleared before this model goes away.
     private weak var removalUndoManager: UndoManager?
     private var gfnRefreshTask: Task<Void, Never>?
     private var baselineSelectionTask: Task<Void, Never>?
@@ -119,9 +85,6 @@ class DashboardViewModel: ObservableObject {
     private var lastGFNRefreshDate: Date = .distantPast
     private var previousInterventionCount: Int = 0
     private var hasInitializedInterventionBaseline = false
-    /// Saved target id from a previous session whose source (local gateway,
-    /// GFN zone list) hasn't been resolved yet this session. Re-applied the
-    /// moment the async source delivers it.
     private var pendingSavedTargetID: String?
     private var isApplyingProgrammaticSelection = false
 
@@ -132,9 +95,6 @@ class DashboardViewModel: ObservableObject {
         targets.first { $0.id == selectedTargetID }
     }
 
-    /// Recomputes what the cards draw and publishes one revision. The
-    /// chart rebuilds only when due, or when `forceChart` says its inputs
-    /// changed shape (a new timeframe or target, or a return to view).
     private func refreshPresentation(forceChart: Bool) {
         refreshFilteredTimeline()
         refreshChartIfDue(force: forceChart)
@@ -146,17 +106,9 @@ class DashboardViewModel: ObservableObject {
         filteredTimelineEvents = timelineEvents.filter { $0.timestamp > cutoff }
     }
 
-    /// Rebuilding the chart for every sample cost about 23 ms at an hour of
-    /// history, and each bucket only changes as it fills, so the chart
-    /// refreshes at about one bucket's width: every sample for short
-    /// timeframes, every ten seconds for an hour. The stat cards above it
-    /// still update with every sample.
     private func refreshChartIfDue(force: Bool) {
         let now = Date()
         let bucket = ChartDownsampling.bucketSeconds(forTimeframeMinutes: selectedTimeframe)
-        // The pane's forced first build runs before the first snapshot
-        // fills the history. Draw those samples at once rather than leave
-        // "Collecting ping data…" under live numbers for a bucket's width.
         let chartAwaitsFirstSamples = chart.snapshot.probePoints.isEmpty && !pingHistory.isEmpty
         guard force || chartAwaitsFirstSamples
             || ChartDownsampling.isRefreshDue(now: now, lastRefresh: lastChartRefresh, bucketSeconds: bucket) else {
@@ -171,9 +123,6 @@ class DashboardViewModel: ObservableObject {
         ))
     }
 
-    /// Tells the model whether its window can be seen. Samples keep
-    /// arriving while hidden so history and session recaps stay complete;
-    /// only the redraw is skipped, and it catches up once on return.
     func setPresentationVisible(_ visible: Bool) {
         if visibilityGate.setVisible(visible) {
             refreshPresentation(forceChart: true)
@@ -181,13 +130,7 @@ class DashboardViewModel: ObservableObject {
     }
 
     init() {
-        // Initialize with base targets (no local gateway yet — resolved async in start())
         customTargets = customTargetStore.load()
-        // Seed the GeForce NOW zones from the last successful discovery so a
-        // saved GFN target matches right away. Without this every reopen of
-        // the pane fell back to another target and probed it until the
-        // network fetch below finished. The fetch still runs (subject to
-        // the cooldown) and replaces the list when it succeeds.
         if let cached = GeForceNOWDiscovery.cachedTargets() {
             gfnTargets = cached.targets
             lastGFNRefreshDate = cached.fetchedAt
@@ -206,10 +149,7 @@ class DashboardViewModel: ObservableObject {
         if let savedTargetID, targets.contains(where: { $0.id == savedTargetID }) {
             selectedTargetID = savedTargetID
         } else {
-            // The saved target may belong to an async source (gateway, GFN
-            // zone). Keep it pending and fall back for now; property
-            // observers don't fire during init, so the persisted key is
-            // not clobbered by the fallback.
+            // Property observers don't fire during init, so the fallback does not overwrite the persisted key.
             pendingSavedTargetID = savedTargetID
             selectedTargetID = targets.first?.id ?? ""
         }
@@ -217,8 +157,6 @@ class DashboardViewModel: ObservableObject {
 
     // MARK: - Custom Targets
 
-    /// Validate + persist a new custom target. Returns the validation error
-    /// (if any) without mutating the store on failure.
     @discardableResult
     func addCustomTarget(displayName: String, host: String, port: Int) -> CustomPingTargetValidationError? {
         if let failure = CustomPingTargetStore.validate(displayName: displayName, host: host, port: port) {
@@ -234,9 +172,6 @@ class DashboardViewModel: ObservableObject {
         return nil
     }
 
-    /// Removes a custom target and, when given an undo manager, registers
-    /// Edit > Undo Remove Target so a mistaken click is recoverable without a
-    /// confirmation dialog.
     func removeCustomTarget(id: UUID, undoManager: UndoManager? = nil) {
         guard let index = customTargets.firstIndex(where: { $0.id == id }) else { return }
         let removed = customTargets[index]
@@ -253,8 +188,6 @@ class DashboardViewModel: ObservableObject {
         undoManager.setActionName("Remove Target")
     }
 
-    /// Undo for `removeCustomTarget`: puts the target back where it was and
-    /// reselects it if it was selected, then registers the redo.
     private func restoreCustomTarget(
         _ target: CustomPingTarget,
         at index: Int,
@@ -283,16 +216,11 @@ class DashboardViewModel: ObservableObject {
         }
     }
 
-    /// Starts the model. `includesTelemetry: false` is for the Targets pane,
-    /// which edits targets but shows no live latency, so it neither drives
-    /// the shared probe nor polls the helper.
     func start(includesTelemetry: Bool = true) {
         guard !isStarted else { return }
         isStarted = true
         self.includesTelemetry = includesTelemetry
 
-        // Resolve the local gateway off the main thread; the cache runs
-        // /usr/sbin/route only after the network path changes.
         Task.detached(priority: .utility) {
             let gateway = GatewayAddressCache.shared.address()
             guard let gateway else { return }
@@ -302,15 +230,10 @@ class DashboardViewModel: ObservableObject {
             }
         }
 
-        // Populate GeForce NOW zones up front so they're already in the picker
-        // when the user opens it. (Previously a Picker .onTapGesture tried to
-        // do this on open, but Pickers swallow the tap so it rarely fired.)
         refreshGeForceNOWTargets(force: false)
 
         guard includesTelemetry else { return }
 
-        // One shared monitor feeds both the dashboard and menu metrics. The
-        // callback arrives on main with statistics already computed off-main.
         telemetryObserverToken = pingMonitor.addObserver { [weak self] snapshot in
             Task { @MainActor in
                 self?.handleTelemetrySnapshot(snapshot)
@@ -346,25 +269,17 @@ class DashboardViewModel: ObservableObject {
         baselineSelectionTask = nil
         isRefreshingGFNServers = false
         isAutoSelectingTarget = false
-        // Re-baseline the intervention counter on the next start; otherwise
-        // interventions that happened while the dashboard was hidden get
-        // logged as one bogus timeline event timestamped at reopen.
         hasInitializedInterventionBaseline = false
     }
 
     deinit {
-        // Backstop in case onDisappear -> stop() is ever skipped. Task
-        // cancellation is safe off the main actor; the feed is main-actor
-        // state, so its unsubscribe hops there. @StateObject deallocation
-        // happens on the main thread in practice.
+        // Task cancellation is safe off the main actor.
         if let interventionSubscription {
             Task { @MainActor in
                 InterventionCountFeed.shared.unsubscribe(interventionSubscription)
             }
         }
-        // Undo actions targeting this model are cleared in stop(), which
-        // onDisappear always runs; UndoManager is main-actor API and cannot
-        // be called from here.
+        // UndoManager is main-actor API and cannot be called from deinit.
         gfnRefreshTask?.cancel()
         baselineSelectionTask?.cancel()
         if let telemetryObserverToken {
@@ -495,11 +410,6 @@ class DashboardViewModel: ObservableObject {
             await MainActor.run {
                 guard let self, !Task.isCancelled else { return }
                 self.isRefreshingGFNServers = false
-                // nil = fetch failed. Keep whatever zones we already have —
-                // wiping them would reset the user's selected GFN target and
-                // clear their chart history over a transient network blip —
-                // but tell the user, since a stale zone list can silently
-                // cost real latency.
                 guard let discoveredTargets else {
                     self.gfnRefreshError = "Could not refresh GeForce NOW zones. The list may be out of date."
                     return
@@ -510,11 +420,6 @@ class DashboardViewModel: ObservableObject {
         }
     }
 
-    /// Rebuild the full target list from all sources. Pass `localGateway`
-    /// when a freshly resolved gateway is in hand; otherwise the gateway
-    /// cached in the existing targets is reused — do NOT call
-    /// NetworkGatewayResolver here since this runs on @MainActor and the
-    /// resolver spawns a blocking Process.
     private func rebuildTargets(localGateway: String? = nil) {
         let gatewayHost = localGateway ?? targets.first(where: { $0.source == .local })?.host
         let baseTargets = Self.baseTargets(localGateway: gatewayHost)
@@ -525,9 +430,6 @@ class DashboardViewModel: ObservableObject {
         reapplySelectionAfterTargetsChanged(previousSelection: selectedTargetID)
     }
 
-    /// Duplicate host:port combinations (e.g. a custom target that shadows a
-    /// built-in) would produce duplicate SwiftUI identifiers in the picker;
-    /// the first occurrence wins.
     private static func dedupe(_ list: [PingTarget]) -> [PingTarget] {
         var deduplicated: [PingTarget] = []
         var seenIDs = Set<String>()
@@ -537,10 +439,6 @@ class DashboardViewModel: ObservableObject {
         return deduplicated
     }
 
-    /// Re-resolve the selection after the target list changed: a saved-but-
-    /// pending target wins the moment its source delivers it, then the
-    /// previous selection if still present, then the local-gateway/first
-    /// fallback.
     private func reapplySelectionAfterTargetsChanged(previousSelection: String) {
         if let pending = pendingSavedTargetID, targets.contains(where: { $0.id == pending }) {
             pendingSavedTargetID = nil
@@ -558,9 +456,6 @@ class DashboardViewModel: ObservableObject {
         )
     }
 
-    /// Selection changes made by the model itself (fallbacks, restoring a
-    /// pending saved target) must not discard the pending saved target the
-    /// way an explicit user pick does.
     private func applyProgrammaticSelection(_ id: String) {
         isApplyingProgrammaticSelection = true
         selectedTargetID = id
@@ -733,10 +628,7 @@ class DashboardViewModel: ObservableObject {
         }
     }
 
-    /// Dedicated queue for the blocking baseline probes. Running them
-    /// directly inside task-group children would block Swift-concurrency
-    /// cooperative-pool threads for seconds (timeout × samples × targets),
-    /// starving every other async task in the app.
+    // Blocking probes inside task-group children would block Swift-concurrency threads.
     nonisolated private static let baselineProbeQueue = DispatchQueue(
         label: "com.amesvt.pingwarden.baselineprobe",
         qos: .utility,
@@ -769,9 +661,7 @@ class DashboardViewModel: ObservableObject {
         candidates: [PingTarget],
         sampleCount: Int
     ) async -> [String: [Double]] {
-        // Bound the fan-out: each candidate parks a blocking probe on
-        // baselineProbeQueue, and an unbounded group over ~36 targets would
-        // drive GCD to spawn dozens of overcommit threads in one burst.
+        // Bounded: an unbounded group over ~36 blocking probes would drive GCD to spawn a thread each.
         let maxConcurrentProbes = 8
 
         return await withTaskGroup(of: (String, [Double])?.self) { group in
@@ -827,7 +717,6 @@ class DashboardViewModel: ObservableObject {
             return sorted.reduce(0, +) / Double(sorted.count)
         }
 
-        // Drop one high and one low sample to reduce transient spikes.
         let trimmed = sorted.dropFirst().dropLast()
         return trimmed.reduce(0, +) / Double(trimmed.count)
     }
@@ -835,20 +724,12 @@ class DashboardViewModel: ObservableObject {
 
 // MARK: - Chart data
 
-/// Everything the Dashboard chart draws, built in one pass so the chart's
-/// body only reads stored values.
 struct PingChartSnapshot {
-    /// One uninterrupted run of successful probes. Swift Charts connects
-    /// every mark in a series, so each run is its own series and a failed
-    /// probe leaves an honest gap. The id is the run's first timestamp,
-    /// which stays the same while that run is on screen.
     struct Segment: Identifiable {
         let id: Date
         let points: [PingMonitor.PingResult]
     }
 
-    /// Totals over the raw samples in the window, not the thinned chart
-    /// points, so VoiceOver reports true sample counts.
     struct Summary: Equatable {
         var probeCount = 0
         var successCount = 0
@@ -868,10 +749,7 @@ struct PingChartSnapshot {
     var spikePoints: [PingMonitor.PingResult] = []
     var failedPoints: [PingMonitor.PingResult] = []
     var latestPoint: PingMonitor.PingResult?
-    /// Bucketed probes, successes and failures, for the VoiceOver chart
-    /// descriptor.
     var probePoints: [PingMonitor.PingResult] = []
-    /// Timeline events thinned to one rule per kind per few buckets.
     var events: [LatencyTimelineEvent] = []
     var yUpperBound = 125.0
     var summary = Summary()
@@ -894,8 +772,6 @@ struct PingChartSnapshot {
             timeframeMinutes: timeframeMinutes
         )
 
-        // History is appended in time order, so the window starts at a
-        // binary-searched index instead of a filter over every sample.
         let start = ChartDownsampling.firstIndex(in: history, after: windowStart, timestamp: \.timestamp)
         let window = history[start...]
 
@@ -956,15 +832,12 @@ struct PingChartSnapshot {
             }
         )
 
-        // Headroom above the tallest point, rounded to a 25 ms gridline.
         let padded = max(125, max(100, peak * 1.1) * 1.15)
         snapshot.yUpperBound = (padded / 25).rounded(.up) * 25
         return snapshot
     }
 }
 
-/// Publishes chart data on its own, so a new sample that does not change
-/// the chart does not make Swift Charts diff every mark again.
 @MainActor
 final class PingChartModel: ObservableObject {
     @Published private(set) var snapshot: PingChartSnapshot
@@ -981,16 +854,12 @@ final class PingChartModel: ObservableObject {
 
 // MARK: - Gateway cache
 
-/// The default gateway, cached until the network path changes. Each
-/// Dashboard or Targets appearance used to launch /usr/sbin/route.
 final class GatewayAddressCache: @unchecked Sendable {
     static let shared = GatewayAddressCache()
 
     private let lock = NSLock()
     private var cachedAddress: String?
     private var hasCachedAddress = false
-    /// Bumped on every path change, so a lookup that raced a change is
-    /// not stored as current.
     private var generation: UInt64 = 0
     private let pathMonitor = NWPathMonitor()
 
@@ -1001,8 +870,7 @@ final class GatewayAddressCache: @unchecked Sendable {
         pathMonitor.start(queue: DispatchQueue(label: "com.amesvt.pingwarden.gatewaycache", qos: .utility))
     }
 
-    /// Blocks while `route` runs on a cache miss, so call it off the main
-    /// thread.
+    // Blocks while `route` runs on a cache miss; call off the main thread.
     func address() -> String? {
         lock.lock()
         if hasCachedAddress {

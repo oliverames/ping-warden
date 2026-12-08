@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Bump the Ping Warden cask in oliverames/homebrew-tap to a released version.
 # Usage: scripts/bump_homebrew_tap.sh VERSION   (e.g. 4.3.3, no leading "v")
 # Env:   TAP_DIR  local clone of the tap (default: ~/Developer/Projects/homebrew-tap)
 #        NO_PUSH=1 to commit locally without pushing
@@ -28,7 +27,6 @@ trap 'rm -rf "$WORK"' EXIT
 gh release download "v$VERSION" -R "$REPO" -p "$ASSET" -D "$WORK"
 SHA="$(shasum -a 256 "$WORK/$ASSET" | awk '{print $1}')"
 
-# Cross-check against the digest GitHub recorded for the asset, when present.
 DIGEST="$(gh release view "v$VERSION" -R "$REPO" --json assets \
   --jq ".assets[] | select(.name==\"$ASSET\") | .digest // empty" || true)"
 if [[ -n "$DIGEST" && "$DIGEST" != "sha256:$SHA" ]]; then

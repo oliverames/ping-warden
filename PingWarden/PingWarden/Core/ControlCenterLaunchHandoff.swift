@@ -1,7 +1,5 @@
 import Foundation
 
-/// A one-use presentation hint shared by the sandboxed widget and the app.
-/// It never authorizes protection or changes the user's saved preferences.
 enum ControlCenterLaunchHandoff {
     static let key = "ControlCenterPendingLaunch"
     static let lifetime: TimeInterval = 60
@@ -13,14 +11,11 @@ enum ControlCenterLaunchHandoff {
         return token
     }
 
-    /// A failed launch may clean up only its own request, never a newer one.
     static func cancel(_ token: UUID, in defaults: UserDefaults) {
         guard defaults.dictionary(forKey: key)?["token"] as? String == token.uuidString else { return }
         defaults.removeObject(forKey: key)
     }
 
-    /// Consume before the app decides whether to open its Settings window.
-    /// Expiry also clears abandoned requests after a failed or crashed launch.
     static func consume(in defaults: UserDefaults, now: Date = Date()) -> Bool {
         let marker = defaults.dictionary(forKey: key)
         defaults.removeObject(forKey: key)

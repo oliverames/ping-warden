@@ -1,6 +1,3 @@
-// Test-only Sentry replacement. It records configuration and captured
-// events and never sends data. Names and shapes follow sentry-cocoa 9.x as
-// seen from Swift.
 import Foundation
 
 public enum SentryLevel: UInt {
@@ -110,7 +107,6 @@ public final class Options {
     public var releaseName: String?
     public var dist: String?
     public var environment: String = "production"
-    // Deliberately unsafe defaults prove production explicitly sets these.
     public var debug = true
     public var sendDefaultPii = true
     public var tracesSampleRate: NSNumber? = 1
@@ -143,7 +139,6 @@ public enum SentrySDK {
     public private(set) static var capturedEvents: [Event] = []
     public private(set) static var breadcrumbs: [Breadcrumb] = []
     public private(set) static var flushCount = 0
-    /// Breadcrumbs and events in the order the SDK received them.
     public private(set) static var arrivals: [String] = []
 
     public static func start(configureOptions: (Options) -> Void) {
@@ -159,7 +154,6 @@ public enum SentrySDK {
         isActive = false
     }
 
-    /// Mirrors the SDK: inactive capture is a no-op, and beforeSend can drop.
     @discardableResult
     public static func capture(event: Event) -> SentryId {
         guard isActive, let options = lastOptions else { return SentryId() }

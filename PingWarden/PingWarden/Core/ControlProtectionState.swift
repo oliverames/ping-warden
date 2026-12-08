@@ -1,8 +1,5 @@
 import Foundation
 
-/// Conservative, read-only display policy for one Control Center value request.
-/// Saved user intent is deliberately not an input: an enabled preference does
-/// not establish that protection is currently being applied.
 enum ControlProtectionState {
     enum InterfaceState: CaseIterable, Sendable {
         case down
@@ -20,8 +17,6 @@ enum ControlProtectionState {
             containingAppIsRunning && interfaceState == .down
     }
 
-    /// Another installed copy with the same identifier is not the containing
-    /// app. Missing process metadata cannot establish ownership either.
     static func matchesContainingApp(
         expectedBundleIdentifier: String,
         expectedBundleURL: URL,

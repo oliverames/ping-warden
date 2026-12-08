@@ -283,7 +283,6 @@ final class OnboardingCopyTests: XCTestCase {
             XCTAssertFalse(string.contains("\u{2014}"), string)
             XCTAssertFalse(string.contains("..."), string)
         }
-        // The pre-alert button must not imitate the system's own Allow.
         XCTAssertFalse(OnboardingCopy.cardCaptions.joined().contains("Allow"))
     }
 }
@@ -328,18 +327,14 @@ final class LicenseActivationFollowUpTests: XCTestCase {
     func testLicensedWithoutAnApprovedHelperOpensApproval() {
         for status in Self.notApproved {
             XCTAssertEqual(decide(status), .openApproval, "\(status)")
-            // Silence does not matter before approval: approval comes first.
             XCTAssertEqual(decide(status, responding: false), .openApproval, "\(status)")
         }
     }
 
     func testOpeningApprovalLandsOnTheIdleApproveStep() {
-        // The window opens as Finish Setup with a license, which starts at
-        // approval rather than the Welcome or the protection explainer.
         let nav = OnboardingNavigator(mode: .finishSetup, canEnableProtection: true)
         XCTAssertEqual(nav.step, .approve)
         XCTAssertEqual(nav.pageSteps, [.approve, .done])
-        // Nothing has been asked of macOS until Approve Helper.
         for status in [HelperRegistrationState.notRegistered, .notFound] {
             let tracker = HelperApprovalTracker(status: status, variant: .appBackgroundActivity)
             XCTAssertEqual(tracker.phase, .ready)
@@ -352,9 +347,6 @@ final class LicenseActivationFollowUpTests: XCTestCase {
     }
 
     func testProtectionTurnsOnAfterApproval() {
-        // Approval finishing hands a licensed person to protection on: the
-        // follow-up after approval sees an enabled, answering helper, and
-        // the protection decision for a fresh setup is to turn it on.
         XCTAssertEqual(decide(.enabled), .turnProtectionOn)
         XCTAssertEqual(
             LicenseActivationProtection.decide(.init(
@@ -363,7 +355,6 @@ final class LicenseActivationFollowUpTests: XCTestCase {
             )),
             .turnOn
         )
-        // Approval leads to Done, the screen that reports protection on.
         var nav = OnboardingNavigator(mode: .finishSetup, canEnableProtection: true)
         nav.advance(canEnableProtection: true)
         XCTAssertEqual(nav.step, .done)
@@ -402,8 +393,6 @@ final class LicenseActivationFollowUpTests: XCTestCase {
     }
 
     func testRepairFromAnOpenWindowOnAnotherScreenRunsInPlace() {
-        // Repair's check runs first; the window switches to Repair in
-        // place only if the helper must be approved again. No second window.
         for window in [
             Window(mode: .firstRun, step: .welcome),
             Window(mode: .firstRun, step: .license),
@@ -432,8 +421,6 @@ final class LicenseActivationFollowUpTests: XCTestCase {
     }
 
     func testRepairStartsAtTheIdleApproveStepWithNothingAskedOfMacOS() {
-        // A helper that must be approved again opens Repair at its idle
-        // Approve step, waiting for the person's click.
         let nav = OnboardingNavigator(mode: .repair, canEnableProtection: true)
         XCTAssertEqual(nav.step, .approve)
         let tracker = HelperApprovalTracker(status: .enabled, needsNewRegistration: true)
@@ -481,9 +468,7 @@ final class LicenseActivationProtectionTests: XCTestCase {
 
     func testAnActivatedLicenseTurnsProtectionOn() {
         XCTAssertEqual(decide(), .turnOn)
-        // Saved as on but not running (for example after a helper restart).
         XCTAssertEqual(decide(saved: true), .turnOn)
-        // Running but not saved as on: saving the choice is still needed.
         XCTAssertEqual(decide(on: true), .turnOn)
     }
 

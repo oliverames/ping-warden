@@ -1,20 +1,7 @@
-//
-//  CoreLogicTests.swift
-//  PingWardenCoreTests
-//
-//  XCTest suite for the Foundation-only helpers under
-//  PingWarden/PingWarden/Core/. Run with `swift test`.
-//
-
 import Foundation
 import XCTest
 @testable import PingWardenCore
 
-// POSIX socket calls are referenced through module-qualified constants
-// because inside an XCTestCase subclass `bind`, `listen`, and `close`
-// shadow the global C functions with NSObject's KVO `bind(_:to:withKeyPath:options:)`
-// and friends. The indirection also keeps the suite compiling on Linux,
-// where the symbols live in Glibc instead of Darwin.
 #if canImport(Darwin)
 import Darwin
 private let sysSocket: (Int32, Int32, Int32) -> Int32 = Darwin.socket
@@ -67,8 +54,6 @@ final class PingStatisticsTests: XCTestCase {
         XCTAssertEqual(result.quality, .poor)
     }
 
-    /// Even-count windows must use the true median (mean of the two middle
-    /// elements), not the upper-middle pick. (10, 80) → median 45 → `good`.
     func testEvenCountWindowUsesTrueMedian() {
         let now = Date()
         let samples = [
@@ -100,8 +85,6 @@ final class PingStatisticsTests: XCTestCase {
         XCTAssertEqual(result.maximumPing, 44, accuracy: 0.0001)
     }
 
-    /// Non-empty input where every probe failed: 100% loss, zeroed latency
-    /// stats, poor quality — and no divide-by-zero on the empty success set.
     func testAllFailuresReportTotalLossAndPoorQuality() {
         let now = Date()
         let samples = (0..<3).map { index in
@@ -133,8 +116,6 @@ final class XPCReconnectPolicyTests: XCTestCase {
         XCTAssertEqual(XPCReconnectPolicy.delayForAttempt(0), 0.0, accuracy: 0.0001)
     }
 
-    /// The backoff must be capped: uncapped, attempt 31 is ~12 days and
-    /// attempt 1100 overflows pow() to +inf, silently ending retries.
     func testLargeAttemptsAreCappedAndFinite() {
         XCTAssertEqual(XPCReconnectPolicy.delayForAttempt(31), XPCReconnectPolicy.maxDelaySeconds)
         XCTAssertEqual(XPCReconnectPolicy.delayForAttempt(1100), XPCReconnectPolicy.maxDelaySeconds)
@@ -157,29 +138,17 @@ final class TCPProbeTests: XCTestCase {
         TCPProbe.resetAddressCacheForTesting()
     }
 
-    /// A 300-char label violates RFC 1035 so `getaddrinfo` rejects it
-    /// without a DNS round-trip — deterministic offline test of the
-    /// resolver-failure cleanup path.
     func testInvalidHostnameReturnsNil() {
         let invalidHostname = String(repeating: "x", count: 300)
         XCTAssertNil(TCPProbe.measureLatency(host: invalidHostname, port: 53, timeoutSeconds: 1))
         XCTAssertFalse(TCPProbe.connect(host: invalidHostname, port: 53, timeoutSeconds: 1))
     }
 
-    /// Loopback port 1 is privileged and unbound on a normal user account; the
-    /// kernel returns ECONNREFUSED immediately, exercising the connect-failure
-    /// path without any network dependency.
     func testClosedLoopbackPortReturnsNil() {
         XCTAssertNil(TCPProbe.measureLatency(host: "127.0.0.1", port: 1, timeoutSeconds: 1))
         XCTAssertFalse(TCPProbe.connect(host: "127.0.0.1", port: 1, timeoutSeconds: 1))
     }
 
-    /// Bind a real listener on a kernel-assigned port and verify the probe
-    /// returns a plausible loopback latency. The upper bound catches unit
-    /// regressions (seconds reported as milliseconds) and constant-value bugs
-    /// that a bare `>= 0` assertion cannot see; a real loopback connect takes
-    /// tens of microseconds, so even a heavily loaded runner stays far below
-    /// the 1 second ceiling.
     func testOpenLoopbackPortReturnsLatency() throws {
         let port = try XCTUnwrap(Self.startLoopbackListener(), "failed to bind loopback listener")
         let latency = TCPProbe.measureLatency(host: "127.0.0.1", port: port, timeoutSeconds: 2)
@@ -243,9 +212,6 @@ final class TCPProbeTests: XCTestCase {
             return nil
         }
 
-        // The socket is intentionally leaked for the lifetime of the test
-        // process — `listen()` keeps the kernel queue alive so the probe's
-        // connect() succeeds without an accept loop racing it.
         return UInt16(bigEndian: boundAddr.sin_port)
     }
 }
@@ -358,7 +324,6 @@ final class StateObserverRegistryTests: XCTestCase {
         registry.snapshot().forEach { $0() }
         XCTAssertEqual(fireCount.currentValue, 10)
 
-        // Removing a stale token must be a no-op, never a crash.
         registry.remove(UUID())
         XCTAssertEqual(registry.count, 1)
 
@@ -586,8 +551,6 @@ final class CustomPingTargetStoreTests: XCTestCase {
         )
     }
 
-    /// Exactly 255 characters is the RFC 1035 limit and must be accepted;
-    /// 256 must be rejected.
     func testValidationHostLengthBoundary() {
         let boundaryHost = String(repeating: "x", count: CustomPingTargetStore.maxHostnameLength)
         XCTAssertNil(CustomPingTargetStore.validate(displayName: "X", host: boundaryHost, port: 53))

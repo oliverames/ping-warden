@@ -2,9 +2,6 @@
 //  PingMonitor.swift
 //  PingWarden
 //
-//  Real-time network latency monitoring for cloud gaming.
-//  Uses TCP connection timing as a proxy for ICMP ping.
-//
 //  Copyright (c) 2025-2026 Oliver Ames. All rights reserved.
 //  Licensed under the MIT License.
 //
@@ -14,8 +11,6 @@ import os.log
 
 private let log = Logger(subsystem: "com.amesvt.pingwarden", category: "PingMonitor")
 
-/// Monitors network latency in real-time using TCP connection timing
-/// Designed for cloud gaming - shows current ping, jitter, packet loss
 class PingMonitor: @unchecked Sendable {
     static let shared = PingMonitor()
     
@@ -26,11 +21,6 @@ class PingMonitor: @unchecked Sendable {
         let latency: TimeInterval  // in seconds
         let timestamp: Date
         let success: Bool
-        /// The target this sample was measured against. The shared probe
-        /// follows whichever consumer currently wins the demand resolver,
-        /// so an observer that cares about one specific target (the
-        /// session recorder) must check these rather than assume every
-        /// sample is its own.
         let host: String
         let port: UInt16
         
@@ -38,8 +28,6 @@ class PingMonitor: @unchecked Sendable {
             latency * 1000.0
         }
 
-        /// Case-insensitive host match plus port, the same identity the
-        /// dashboard uses for target ids.
         func matches(host otherHost: String, port otherPort: UInt16) -> Bool {
             port == otherPort && host.caseInsensitiveCompare(otherHost) == .orderedSame
         }
@@ -52,10 +40,10 @@ class PingMonitor: @unchecked Sendable {
     }
     
     enum Quality {
-        case excellent  // <20ms
-        case good       // 20-50ms
-        case fair       // 50-100ms
-        case poor       // >100ms or packet loss
+        case excellent
+        case good
+        case fair
+        case poor
         
         var description: String {
             switch self {
@@ -75,21 +63,17 @@ class PingMonitor: @unchecked Sendable {
     private let stateLock = NSLock()
     private let queue = DispatchQueue(label: "com.amesvt.pingwarden.pingmonitor", qos: .utility)
     private let statsWindowSeconds: TimeInterval = 120
-    private let historyRetentionSeconds: TimeInterval = 3900 // Keep slightly over one hour
+    private let historyRetentionSeconds: TimeInterval = 3900
     private let connectionTimeoutSeconds: Int = 1
     private var activeSessionID: UInt64 = 0
     private var inFlightSessionID: UInt64?
     private var telemetryDemands: [UUID: TelemetryDemand] = [:]
     private var demandRevision: UInt64 = 0
     private var observers: [UUID: (Snapshot) -> Void] = [:]
-    /// Whether the last probe failed, for logging only. Touched only on
-    /// `queue`, which runs one probe at a time.
     private var lastProbeFailed = false
 
-    /// Current server to ping
     var server: String = "8.8.8.8"
     
-    /// Port to use for TCP ping (53 = DNS, usually reachable and low-latency)
     var port: UInt16 = 53
     
     /// Interval between pings (in seconds)
@@ -97,9 +81,6 @@ class PingMonitor: @unchecked Sendable {
     
     // MARK: - Public Methods
     
-    /// Register or update one consumer's telemetry demand. All consumers that
-    /// request the selected target share a single timer and use the fastest
-    /// requested interval. Higher-priority consumers choose the target.
     func start(
         consumerID: UUID,
         server: String,
@@ -147,14 +128,9 @@ class PingMonitor: @unchecked Sendable {
     }
 
     deinit {
-        // Backstop: owners (DashboardViewModel, AppDelegate) call stop() before
-        // releasing their PingMonitor, which is the reliable teardown path.
-        // @StateObject / AppDelegate releases happen on the main thread in
-        // practice, where the timer was scheduled, so invalidating here is safe.
         timer?.invalidate()
     }
     
-    /// Clear history
     func clearHistory() {
         withHistoryLock {
             history.removeAll(keepingCapacity: true)
@@ -169,12 +145,7 @@ class PingMonitor: @unchecked Sendable {
             return
         }
 
-        // Capture the configuration on the calling thread (always main, where
-        // `start()` also writes these). Reading server/port/interval inside
-        // `queue.async` would race with a concurrent `start()` that rewrites
-        // them while an older probe is still in flight after a target switch —
-        // a torn String read on `server` is undefined behavior. The session-ID
-        // guard prevents stale *results* but not the concurrent memory access.
+        // Capture the configuration on the calling thread (main), where `start()` also writes it.
         let host = self.server
         let probePort = self.port
         let timeoutSeconds = self.connectionTimeoutSeconds
@@ -206,7 +177,6 @@ class PingMonitor: @unchecked Sendable {
                 return
             }
 
-            // Store in history
             guard self.addToHistoryIfCurrent(
                 result,
                 interval: configuredInterval,
@@ -215,18 +185,13 @@ class PingMonitor: @unchecked Sendable {
                 return
             }
 
-            // Statistics and the retained-history snapshot are derived on the
-            // utility queue. The main thread only publishes the finished value.
             let snapshot = self.makeSnapshot(latestResult: result)
 
-            // Notify callbacks on main thread
             DispatchQueue.main.async {
                 guard self.isSessionCurrent(sessionID) else { return }
                 self.observerCallbacks().forEach { $0(snapshot) }
             }
 
-            // An unreachable target fails every probe, so only the change
-            // between reachable and unreachable is worth a warning.
             let previousProbeFailed = self.lastProbeFailed
             self.lastProbeFailed = !success
             if success {
@@ -302,11 +267,9 @@ class PingMonitor: @unchecked Sendable {
         withHistoryLock {
             history.append(result)
             
-            // Time-based retention keeps behavior consistent across intervals.
             let cutoff = Date().addingTimeInterval(-historyRetentionSeconds)
             history.removePrefix { $0.timestamp < cutoff }
             
-            // Cap history by expected sample volume to avoid unbounded growth.
             let effectiveInterval = max(interval, 0.2)
             let maxHistorySize = Int((historyRetentionSeconds / effectiveInterval).rounded(.up))
             history.trimToLast(maxHistorySize)

@@ -1,7 +1,3 @@
-// Isolated tests for the production privileged-helper monitor.
-// socket(), ioctl(), poll(), and if_nametoindex() are replaced before importing
-// the implementation. The fixture can only operate on a local datagram
-// socketpair, /dev/null, and a marker file in a temporary directory.
 #import <Foundation/Foundation.h>
 #import <sys/types.h>
 #import <sys/ioctl.h>
@@ -37,8 +33,7 @@ static int fixtureSocket(int domain, int type, int protocol) {
     (void)type;
     (void)protocol;
     if (domain == AF_ROUTE) {
-        // A datagram pair keeps message boundaries like the kernel's route
-        // socket and accepts SO_RCVBUF.
+        // A datagram pair keeps message boundaries like the kernel's route socket and accepts SO_RCVBUF.
         int fds[2];
         if (socketpair(AF_UNIX, SOCK_DGRAM, 0, fds) != 0) return -1;
         pthread_mutex_lock(&fixtureLock);
@@ -219,8 +214,6 @@ static void removeMarker(void) {
     unlink(fixtureMarkerPath);
 }
 
-/// Send one datagram on the fixture route socket. Its content is irrelevant:
-/// the monitor treats any route message as a prompt to re-read awdl0.
 static void sendRouteMessage(void) {
     pthread_mutex_lock(&fixtureLock);
     int fd = fixtureRouteWriteFD;
@@ -276,7 +269,6 @@ static void testInitialReadFailure(void) {
     CHECK(writeCount() == 0);
     CHECK(actualFlags() & IFF_UP);
     CHECK(monitor.awdlEnabled);
-    // A rejected enable must not leave blocking armed for later route events.
     [monitor handleInterfaceFlags:IFF_UP];
     CHECK(writeCount() == 0);
     CHECK([monitor getInterventionCount] == 0);
@@ -303,7 +295,6 @@ static void testReadbackFailure(void) {
     CHECK(![monitor setAwdlEnabled:NO]);
     CHECK(writeCount() == 1);
     CHECK(!(actualFlags() & IFF_UP));
-    // The ioctl applied, but failed verification cannot publish protection.
     CHECK(monitor.awdlEnabled);
     setActualFlags(IFF_UP);
     [monitor handleInterfaceFlags:IFF_UP];
@@ -334,8 +325,6 @@ static PingWardenCommandFailure lastFailure(PingWardenMonitor *monitor, NSIntege
     return [monitor lastCommandFailureWithPOSIXError:posixError];
 }
 
-// Each way a command can fail reports its own reason, with the errno of a
-// failed ioctl, and a later success clears it.
 static void testCommandFailureReasons(void) {
     NSInteger posixError = -1;
     PingWardenMonitor *monitor = makeMonitor(IFF_UP);
@@ -388,13 +377,10 @@ static void testStateReadReflectsFailureAndActualFlags(void) {
     failReadAfter(1);
     CHECK(monitor.awdlEnabled);
     CHECK(!monitor.awdlEnabled);
-    // A read in the instant macOS re-raised awdl0 enforces first and reports
-    // the state the helper holds, not the transient.
     setActualFlags(IFF_UP);
     CHECK(!monitor.awdlEnabled);
     CHECK(!(actualFlags() & IFF_UP));
     CHECK([monitor getInterventionCount] == 1);
-    // When that enforcement cannot take, the read stays honest.
     setActualFlags(IFF_UP);
     setWriteFailure(YES);
     CHECK(monitor.awdlEnabled);
@@ -407,7 +393,6 @@ static void testStateReadReflectsFailureAndActualFlags(void) {
 
 static void testRouteEnforcementAttempts(void) {
     PingWardenMonitor *monitor = makeMonitor(IFF_UP);
-    // An event while protection is off cannot block or count an intervention.
     [monitor handleInterfaceFlags:IFF_UP];
     CHECK(writeCount() == 0);
     CHECK([monitor getInterventionCount] == 0);
@@ -422,8 +407,7 @@ static void testRouteEnforcementAttempts(void) {
     setWriteFailure(YES);
     [monitor handleInterfaceFlags:IFF_UP];
     CHECK(actualFlags() & IFF_UP);
-    CHECK([monitor getInterventionCount] == 2); // Counts attempts, by contract.
-    // The state read retries enforcement, which fails again and counts.
+    CHECK([monitor getInterventionCount] == 2);
     CHECK(monitor.awdlEnabled);
     CHECK([monitor getInterventionCount] == 3);
     setWriteFailure(NO);
@@ -454,8 +438,7 @@ static void testConcurrentCommandsAreSerialized(void) {
     fixtureIODelayMicroseconds = 500;
     pthread_mutex_unlock(&fixtureLock);
     const size_t commandCount = 80;
-    // A plain context struct and atomic result slots keep ThreadSanitizer's
-    // view limited to the monitor itself, not the fixture's block copies.
+    // A plain context struct and atomic slots keep ThreadSanitizer's view limited to the monitor.
     ConcurrentCommandContext context = {
         .monitor = monitor,
         .results = calloc(commandCount, sizeof(atomic_bool)),
@@ -525,8 +508,6 @@ static void testShutdownDuringCommandDoesNotDeadlock(void) {
 static void testRouteWakeupReconcilesActualFlags(void) {
     PingWardenMonitor *monitor = makeMonitor(IFF_UP);
     CHECK([monitor setAwdlEnabled:NO]);
-    // macOS raises awdl0 and the message saying so is dropped. Any later
-    // route message, about any interface, must still bring it down.
     setActualFlags(IFF_UP);
     sendRouteMessage();
     CHECK(waitUntil(^{ return (BOOL)!(actualFlags() & IFF_UP); }, 2.0));
@@ -554,7 +535,6 @@ static void testFailedEnforcementRetriesSoon(void) {
     sendRouteMessage();
     CHECK(waitUntil(^{ return (BOOL)([monitor getInterventionCount] >= 1); }, 2.0));
     setWriteFailure(NO);
-    // No further route message: only the short retry timeout can recover.
     CHECK(waitUntil(^{ return (BOOL)!(actualFlags() & IFF_UP); }, 2.0));
     finishMonitor(monitor);
 }
@@ -565,7 +545,6 @@ static void testIdleMonitorIgnoresRouteMessages(void) {
     int readsBefore = readCount();
     for (int message = 0; message < 5; message++) sendRouteMessage();
     usleep(100 * 1000);
-    // Allowing AWDL: no route wakeups, no periodic checks, no interface I/O.
     CHECK(readCount() == readsBefore);
     CHECK(writeCount() == 0);
     finishMonitor(monitor);
@@ -576,7 +555,6 @@ static void testPollErrorsDoNotStopEnforcement(void) {
     pthread_mutex_lock(&fixtureLock);
     fixturePollFailures = 2;
     pthread_mutex_unlock(&fixtureLock);
-    // The wake from this command runs the poller into the injected failures.
     CHECK([monitor setAwdlEnabled:NO]);
     setActualFlags(IFF_UP);
     sendRouteMessage();
@@ -599,8 +577,6 @@ static void testLoweredMarkerLifecycle(void) {
 
 static void testExitLeavesInterfaceTheHelperDidNotLower(void) {
     PingWardenMonitor *monitor = makeMonitor(0);
-    // Blocking an interface that macOS already had down (Wi-Fi off, for
-    // example) lowers nothing, so exit must not raise it.
     CHECK([monitor setAwdlEnabled:NO]);
     CHECK(!markerExists());
     [monitor invalidate];
@@ -627,7 +603,6 @@ static void testFailedExitRestoreKeepsMarker(void) {
     setWriteFailure(YES);
     [monitor restoreInterfaceIfLowered];
     CHECK(!(actualFlags() & IFF_UP));
-    // The next helper instance retries from the marker.
     CHECK(markerExists());
     setWriteFailure(NO);
     closeFixtureRouteWriter();

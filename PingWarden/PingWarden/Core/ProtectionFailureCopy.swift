@@ -3,10 +3,6 @@
 
 import Foundation
 
-/// User-facing copy for protection commands that failed. Quitting Ping
-/// Warden restores wireless sharing only when the helper is running and
-/// notices the app's connection close, so that advice is reserved for a
-/// helper that answered. A helper that never answered points to Repair.
 enum ProtectionFailureCopy {
     enum Action: Equatable, Sendable {
         case turnOn
@@ -41,33 +37,17 @@ enum ProtectionFailureCopy {
         }
     }
 
-    /// Reported without an alert when the monitor's bounded reconnect gives
-    /// up. The app keeps running, so the old advice to restart it was wrong.
     static let lostHelperConnection = "Lost connection to the helper, so Ping Protection turned off. \(repairHint)"
 
-    /// Reported without an alert when a reconnected helper refuses to
-    /// reapply protection.
     static let restoreAfterReconnectFailed = "Ping Protection could not be restored after the helper restarted. \(repairHint)"
 
-    /// Shown when a saved intent to protect waits on a helper that is not
-    /// approved yet. Launch never opens Login Items on its own.
     static let setupIncomplete = "Ping Protection is waiting for setup. Choose Finish Setup to approve the helper in \(SystemSettingsCopy.loginItemsPaneName)."
 }
 
-/// Names of System Settings panes that the app points people to. macOS 15
-/// renamed Login Items to Login Items & Extensions, and macOS 26 renamed the
-/// switch section from Allow in the Background to App Background Activity,
-/// so directions written for one release are wrong on another. Kept
-/// Foundation-only because the monitor and coordinator test harnesses
-/// compile this file directly.
 enum SystemSettingsCopy {
-    /// The three layouts of the Login Items pane that the copy distinguishes.
     enum Variant: Equatable, Sendable {
-        /// macOS 13 and 14: Login Items, Allow in the Background.
         case loginItems
-        /// macOS 15: Login Items & Extensions, Allow in the Background.
         case loginItemsAndExtensions
-        /// macOS 26 and later: Login Items & Extensions, App Background Activity.
         case appBackgroundActivity
 
         init(osMajorVersion: Int) {
@@ -95,18 +75,15 @@ enum SystemSettingsCopy {
         "System Settings → General → \(loginItemsPaneName(osMajorVersion: osMajorVersion))"
     }
 
-    /// The section that holds Ping Warden's switch.
     static func backgroundSectionName(osMajorVersion: Int) -> String {
         Variant(osMajorVersion: osMajorVersion).backgroundSectionName
     }
 
-    /// Each level of the path to the switch, for a breadcrumb.
     static func switchBreadcrumb(osMajorVersion: Int) -> [String] {
         let variant = Variant(osMajorVersion: osMajorVersion)
         return ["System Settings", "General", variant.paneName, variant.backgroundSectionName]
     }
 
-    /// "Turn on Ping Warden under <section> in <path>."
     static func turnOnInstruction(osMajorVersion: Int) -> String {
         "Turn on Ping Warden under \(backgroundSectionName(osMajorVersion: osMajorVersion)) in \(loginItemsPath(osMajorVersion: osMajorVersion))"
     }
@@ -123,12 +100,7 @@ enum SystemSettingsCopy {
     }
 }
 
-/// License copy shared by the protection coordinator, the menu alert, and
-/// Settings. Gumroad answers `success: false` for a mistyped key and for a
-/// refunded or disabled one alike, so the rejection copy names neither.
 enum LicenseCopy {
-    /// Matches `LicenseManager.donationConversionEmail`, which this
-    /// Foundation-only file cannot reach.
     static let supportEmail = "oliver@ames.consulting"
 
     static let required = "Ping Protection needs a one-time $15 license. If you already bought one, enter the key in Settings → License. Donated before version 4? Email \(supportEmail)."

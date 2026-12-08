@@ -215,8 +215,6 @@ final class ProtectionExperiencePolicyTests: XCTestCase {
     }
 
     func testSilentHelperWithSavedIntentOffersTurnOffAndDoesWhatItSays() {
-        // The reviewed defect: the title said Turn Off while the click turned
-        // protection on, and the status said Turning On indefinitely.
         var state = makeState(persistentProtectionEnabled: true)
         state.helperResponding = false
         let presentation = ProtectionExperiencePolicy.presentation(for: state, now: now)
@@ -285,7 +283,6 @@ final class ProtectionExperiencePolicyTests: XCTestCase {
         }
         XCTAssertEqual(action, expected, "\(state)", file: file, line: line)
 
-        // "Turning On" and "Turning Off" only ever describe a pending command.
         if !state.commandInFlight {
             XCTAssertNotEqual(presentation.statusTitle, "Status: Turning On Protection", "\(state)", file: file, line: line)
             XCTAssertNotEqual(presentation.statusTitle, "Status: Turning Off Protection", "\(state)", file: file, line: line)

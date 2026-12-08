@@ -1,11 +1,3 @@
-//
-//  WhatsNewPolicyTests.swift
-//  PingWardenCoreTests
-//
-//  XCTest suite for WhatsNewPolicy: when the post-update offer appears and
-//  which release-notes anchor it opens.
-//
-
 import Foundation
 import XCTest
 @testable import PingWardenCore

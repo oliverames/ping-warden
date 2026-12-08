@@ -1,25 +1,12 @@
-//
-//  LicenseGateParityTests.swift
-//  PingWardenCoreTests
-//
-//  The Control Center widget cannot link the Core module, so it carries a
-//  hand-copied license gate: the same seal secret, payload fields, offline
-//  grace, and clock-rollback thresholds as LicensePolicy and
-//  LicenseStateSeal. Nothing in the compiler catches the copies drifting
-//  apart, so this suite reads the three source files as text and asserts
-//  the values match. A failure here means the widget and the app would
-//  disagree about who is licensed.
-//
-
 import Foundation
 import XCTest
 
 final class LicenseGateParityTests: XCTestCase {
 
     private static let repoRoot = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()  // PingWardenCoreTests
-        .deletingLastPathComponent()  // Tests
-        .deletingLastPathComponent()  // repo root
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
 
     private static func source(_ relativePath: String) throws -> String {
         try String(contentsOf: repoRoot.appendingPathComponent(relativePath), encoding: .utf8)
@@ -76,10 +63,8 @@ final class LicenseGateParityTests: XCTestCase {
     }
 
     func testClockRollbackThresholdsMatch() {
-        // App: lastVerifiedAt more than 3600 s ahead, lastSeenAt more than a day ahead.
         XCTAssertTrue(policy.contains("lastVerifiedAt.timeIntervalSince(now) > 3600"))
         XCTAssertTrue(policy.contains("lastSeenAt.timeIntervalSince(now) > 24 * 3600"))
-        // Widget: same two thresholds, expressed on raw timestamps.
         XCTAssertTrue(widget.contains("verifiedTimestamp - now > 3600"))
         XCTAssertTrue(widget.contains("seenTimestamp - now > 24 * 3600"))
     }
