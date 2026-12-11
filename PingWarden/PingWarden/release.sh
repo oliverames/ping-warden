@@ -36,6 +36,7 @@ ARCHIVE_PATH="/tmp/PingWarden-${VERSION}.xcarchive"
 ARCHIVED_APP_PATH="$ARCHIVE_PATH/Products/Applications/$APP_NAME.app"
 SPARKLE_KEYCHAIN_ACCOUNT="${SPARKLE_KEYCHAIN_ACCOUNT:-ed25519}"
 KEYCHAIN_PROFILE="${KEYCHAIN_PROFILE:-notarytool-profile}"
+SENTRY_TOKEN_REFERENCE="${SENTRY_TOKEN_REFERENCE:-op://Development/PingWarden Sentry API Token/credential}"
 GITHUB_USER="oliverames"
 REPO_NAME="ping-warden"
 GUMROAD_PRODUCT_ID="${GUMROAD_PRODUCT_ID:-qthvm}"
@@ -126,9 +127,9 @@ if [ "${SKIP_SENTRY:-0}" != "1" ]; then
         SENTRY_PREFLIGHT_OK=0
     fi
     if [ "$SENTRY_PREFLIGHT_OK" = "1" ]; then
-        if ! op read "op://Development/PingWarden Sentry API Token/credential" >/dev/null 2>&1; then
+        if ! op read "$SENTRY_TOKEN_REFERENCE" >/dev/null 2>&1; then
             echo "Error: Cannot read Sentry token from 1Password." >&2
-            echo "  Expected vault item: 'PingWarden Sentry API Token' in 'Development'." >&2
+            echo "  Expected token reference: '$SENTRY_TOKEN_REFERENCE'." >&2
             SENTRY_PREFLIGHT_OK=0
         fi
     fi
@@ -448,7 +449,7 @@ elif [ ! -d "$XCARCHIVE_DSYMS" ]; then
     echo "notarize.sh should have produced the xcarchive there." >&2
     exit 1
 else
-    SENTRY_AUTH_TOKEN=$(op read "op://Development/PingWarden Sentry API Token/credential")
+    SENTRY_AUTH_TOKEN=$(op read "$SENTRY_TOKEN_REFERENCE")
     export SENTRY_AUTH_TOKEN
     export SENTRY_ORG SENTRY_PROJECT
     export SENTRY_LOG_LEVEL=warn
