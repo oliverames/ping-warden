@@ -449,7 +449,14 @@ elif [ ! -d "$XCARCHIVE_DSYMS" ]; then
     echo "notarize.sh should have produced the xcarchive there." >&2
     exit 1
 else
-    SENTRY_AUTH_TOKEN=$(op read "$SENTRY_TOKEN_REFERENCE")
+    SENTRY_AUTH_TOKEN="$(op read "$SENTRY_TOKEN_REFERENCE" 2>/dev/null)" || {
+        echo -e "${RED}Error: cannot read $SENTRY_TOKEN_REFERENCE${NC}" >&2
+        exit 1
+    }
+    [[ -n "$SENTRY_AUTH_TOKEN" ]] || {
+        echo -e "${RED}Error: $SENTRY_TOKEN_REFERENCE is empty${NC}" >&2
+        exit 1
+    }
     export SENTRY_AUTH_TOKEN
     export SENTRY_ORG SENTRY_PROJECT
     export SENTRY_LOG_LEVEL=warn
@@ -458,7 +465,101 @@ else
     SENTRY_FAILURES=0
     if (
         set +e
-        sentry-cli debug-files upload "$XCARCHIVE_DSYMS" || exit 1
+        shopt -s nullglob
+
+        dsyms=("$XCARCHIVE_DSYMS"/*.dSYM)
+        if (( ${#dsyms[@]} == 0 )); then
+            echo "Error: no .dSYM bundles found in $XCARCHIVE_DSYMS" >&2
+            exit 1
+        fi
+
+        uuids=()
+        dwarf_file_count=0
+        for dsym in "${dsyms[@]}"; do
+            if [[ ! -d "$dsym/Contents/Resources/DWARF" ]]; then
+                echo "Error: not a dSYM bundle: $dsym" >&2
+                exit 1
+            fi
+            dwarfs=("$dsym"/Contents/Resources/DWARF/*)
+            if (( ${#dwarfs[@]} == 0 )); then
+                echo "Error: dSYM bundle has no DWARF files: $dsym" >&2
+                exit 1
+            fi
+            dsym_uuid_count=0
+            for dwarf in "${dwarfs[@]}"; do
+                dwarf_file_count=$((dwarf_file_count + 1))
+                sentry-cli debug-files check "$dwarf" || exit 1
+                dwarf_err_file="$(mktemp)"
+                dwarf_status=0
+                dwarf_output="$(dwarfdump --uuid "$dwarf" 2>"$dwarf_err_file")" || dwarf_status=$?
+                if (( dwarf_status != 0 )); then
+                    echo "Error: dwarfdump --uuid failed for $dwarf" >&2
+                    cat "$dwarf_err_file" >&2
+                    rm -f "$dwarf_err_file"
+                    exit 1
+                fi
+                if [[ -s "$dwarf_err_file" ]]; then
+                    echo "Error: dwarfdump --uuid wrote to stderr for $dwarf:" >&2
+                    cat "$dwarf_err_file" >&2
+                    rm -f "$dwarf_err_file"
+                    exit 1
+                fi
+                rm -f "$dwarf_err_file"
+                dwarf_status=0
+                dwarf_uuids="$(printf '%s\n' "$dwarf_output" | awk '{print tolower($2)}')" || dwarf_status=$?
+                if (( dwarf_status != 0 )); then
+                    echo "Error: failed to parse dwarfdump --uuid output for $dwarf" >&2
+                    exit 1
+                fi
+                while IFS= read -r uuid || [[ -n "$uuid" ]]; do
+                    [[ -n "$uuid" ]] || continue
+                    if [[ ! "$uuid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+                        echo "Error: unrecognized dwarfdump --uuid output for $dwarf: '$uuid'" >&2
+                        exit 1
+                    fi
+                    uuids+=("$uuid")
+                    dsym_uuid_count=$((dsym_uuid_count + 1))
+                done <<< "$dwarf_uuids"
+            done
+            if (( dsym_uuid_count == 0 )); then
+                echo "Error: dwarfdump --uuid produced no UUIDs for dSYM $dsym; refusing to upload or finalize a partial release." >&2
+                exit 1
+            fi
+        done
+
+        if (( ${#uuids[@]} == 0 )); then
+            echo "Error: no dSYM UUIDs collected; refusing to upload or finalize." >&2
+            exit 1
+        fi
+
+        sentry-cli debug-files upload --wait "$XCARCHIVE_DSYMS" || exit 1
+
+        DSYM_EXPECTED_MIN_UUIDS="$dwarf_file_count" "$PYTHON_BIN" - ${uuids[@]+"${uuids[@]}"} <<'PY' || exit 5
+import json, os, sys, urllib.parse, urllib.request
+org, project, token = os.environ["SENTRY_ORG"], os.environ["SENTRY_PROJECT"], os.environ["SENTRY_AUTH_TOKEN"]
+uuids = sys.argv[1:]
+if not uuids:
+    print("Error: no dSYM UUIDs to verify.", file=sys.stderr)
+    sys.exit(1)
+expected_min = int(os.environ.get("DSYM_EXPECTED_MIN_UUIDS", "0"))
+if len(uuids) < expected_min:
+    print(f"Error: expected at least {expected_min} UUID(s) (one per DWARF file), got {len(uuids)}.", file=sys.stderr)
+    sys.exit(1)
+missing = []
+for uuid in uuids:
+    url = f"https://us.sentry.io/api/0/projects/{org}/{project}/files/dsyms/?query={urllib.parse.quote(uuid)}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        files = json.load(resp)
+    listed = any(f.get("debugId", "").lower().startswith(uuid) for f in files)
+    print(f"{'LISTED ' if listed else 'MISSING'} {uuid}")
+    if not listed:
+        missing.append(uuid)
+if missing:
+    print(f"Error: {len(missing)} UUID(s) not listed in Sentry: {', '.join(missing)}", file=sys.stderr)
+    sys.exit(1)
+PY
+
         sentry-cli releases new "$SENTRY_RELEASE" || exit 2
         sentry-cli releases set-commits "$SENTRY_RELEASE" --auto || true  # needs repo integration; non-fatal
         sentry-cli releases finalize "$SENTRY_RELEASE" || exit 4
