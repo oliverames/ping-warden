@@ -43,11 +43,16 @@ To prove delivery end to end, build Debug and launch it with `--sentry-test-even
 ```bash
 python3 - <<'PY'
 import json
+import os
 import subprocess
 import urllib.request
 
+token_ref = os.environ.get(
+    "SENTRY_TOKEN_REFERENCE",
+    "op://Development/PingWarden Sentry API Token/credential",
+)
 token = subprocess.run(
-    ["op", "read", "op://Development/PingWarden Sentry API Token/credential"],
+    ["op", "read", token_ref],
     capture_output=True,
     text=True,
     check=True,
