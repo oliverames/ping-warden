@@ -38,12 +38,25 @@ Add focused tests for behavior that can run without AppKit or root privileges. F
 
 Run the reporting tests with `bash scripts/test_crash_reporter.sh`. It compiles the production reporter against a fake SDK that never sends anything, once as Release and once with `DEBUG`.
 
-To prove delivery end to end, build Debug and launch it with `--sentry-test-event`. Debug builds report under the `development` environment, so the event and its session stay out of production data. A Debug launch uses the same bundle identifier and preferences as the installed app and connects to its registered helper, so quit the installed copy first. Then check receipt with the read-only API token (the token is read from 1Password and passed on standard input, so it never appears in the process list):
+To prove delivery end to end, build Debug and launch it with `--sentry-test-event`. Debug builds report under the `development` environment, so the event and its session stay out of production data. A Debug launch uses the same bundle identifier and preferences as the installed app and connects to its registered helper, so quit the installed copy first. Then check receipt with the shared Sentry API token. The example below is a small Python snippet that reads the token from 1Password inside the snippet and uses it only for the request header, so the value never appears in your shell, history, process list, or output. Treat it as a credential and never echo or print it or paste it into an issue: it is a broad owner user token, and rotation and a split into per-project tokens are planned, not yet in place:
 
 ```bash
-op read 'op://Development/PingWarden Sentry API Token/credential' \
-  | sed 's/^/Authorization: Bearer /' \
-  | curl -sS -H @- "https://us.sentry.io/api/0/organizations/ames-consulting-llc/events/?project=4511410888704000&dataset=errors&environment=development&query=delivery_test:true&field=id&field=title&field=timestamp&field=release&statsPeriod=24h"
+python3 - <<'PY'
+import json
+import subprocess
+import urllib.request
+
+token = subprocess.run(
+    ["op", "read", "op://Development/PingWarden Sentry API Token/credential"],
+    capture_output=True,
+    text=True,
+    check=True,
+).stdout.strip()
+url = "https://us.sentry.io/api/0/organizations/ames-consulting-llc/events/?project=4511410888704000&dataset=errors&environment=development&query=delivery_test:true&field=id&field=title&field=timestamp&field=release&statsPeriod=24h"
+request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+with urllib.request.urlopen(request, timeout=30) as response:
+    print(json.dumps(json.load(response), indent=2))
+PY
 ```
 
 One row titled `Delivery verification` proves the event arrived. Replace the path with `sessions/?project=4511410888704000&field=sum(session)&groupBy=session.status&environment=development&statsPeriod=24h&interval=1d` to confirm the session was counted. `sentry-cli` 3.4.2 can't list organizations, so pass `--org ames-consulting-llc --project ping-warden` explicitly if you use it instead.
