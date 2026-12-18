@@ -93,8 +93,8 @@ iOSInjectionProject/
 .DS_Store
 
 # Claude Code
-.claude/
-
+.claude/*
+!.claude/skills/
 # Local website runtime
 .wrangler/
 
