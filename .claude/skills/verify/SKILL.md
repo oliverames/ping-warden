@@ -7,6 +7,8 @@ description: Run targeted local verification for ping-warden changes. Use before
 
 Run only the checks that cover what changed, then report them. Wrap compile-heavy commands in `apple-development:apple-dev`'s `build-slots/scripts/slot-run.sh` (`"$SLOT" ping-warden <command>`).
 
+Run `bash scripts/check.sh` as the pre-PR gate; it runs every fast check and lists failures.
+
 ## Steps
 
 1. For changes to `PingWarden/PingWarden/Core`, run the package tests:

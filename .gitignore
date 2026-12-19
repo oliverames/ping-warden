@@ -118,3 +118,5 @@ secrets.json
 # Python bytecode from scripts/
 __pycache__/
 *.pyc
+!.claude/settings.json
+!.claude/hooks/
