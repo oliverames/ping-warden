@@ -3543,10 +3543,7 @@ final class GameModeDetector: @unchecked Sendable {
     }
 
     static func hasScreenRecordingPermission() -> Bool {
-        if #available(macOS 10.15, *) {
-            return CGPreflightScreenCaptureAccess()
-        }
-        return true
+        CGPreflightScreenCaptureAccess()
     }
 
     static func openScreenRecordingSettings() {
