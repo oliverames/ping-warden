@@ -182,6 +182,9 @@ enum ProtectionExperiencePolicy {
         case .stopping:
             return "Status: Ending Latency Session"
         case .active where state.effectiveProtectionEnabled:
+            if state.interfaceMissing {
+                return "Status: \(interfaceMissingStatus)"
+            }
             if state.sessionTrigger == .gameMode {
                 return "Status: Protected, Game Mode Session Active"
             }
