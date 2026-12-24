@@ -9,7 +9,7 @@
     "deploy": "npm run build && npm run check && wrangler deploy"
   },
   "devDependencies": {
-    "markdown-it": "15.0.3",
+    "markdown-it": "15.1.0",
     "wrangler": "4.156.0"
   },
   "overrides": {
