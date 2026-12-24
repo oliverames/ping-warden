@@ -115,7 +115,8 @@ private final class WidgetXPCRequest: @unchecked Sendable {
 enum PingWardenWidgetHelperClient {
     static func setProtectionEnabled(
         _ protectionEnabled: Bool,
-        timeout: TimeInterval = 3
+        // As long as the app allows, because a slow helper can take over 10 seconds to start.
+        timeout: TimeInterval = 15
     ) async throws {
         let request = WidgetXPCRequest(
             protectionEnabled: protectionEnabled,
