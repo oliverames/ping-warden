@@ -63,19 +63,12 @@ jobs:
     needs: scope
     if: needs.scope.outputs.native == 'true'
     name: Analyze Swift and Objective-C
-    # xcode-27 is GitHub's newest macOS image (macOS 27); macos-latest is still macOS 26.
-    runs-on: xcode-27
+    # CodeQL can't trace Swift builds on macOS 27 or Xcode 27 yet: https://github.com/github/codeql/issues/22742
+    runs-on: macos-26
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Use the newest Xcode on the runner
-        run: |
-          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
-          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-          sw_vers
-          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
 
       - name: Analyze Objective-C helper with Xcode
         env:
