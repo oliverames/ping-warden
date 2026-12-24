@@ -22,6 +22,8 @@ static int fixtureWriteCount;
 static int fixtureFailReadAt;
 static BOOL fixtureFailWrites;
 static BOOL fixtureIgnoreWrites;
+static int fixtureWritesToIgnore;
+static BOOL fixtureInterfaceMissing;
 static unsigned fixtureIODelayMicroseconds;
 static int fixtureActiveIO;
 static int fixturePeakIO;
@@ -61,8 +63,12 @@ static int fixtureIoctl(int fd, unsigned long request, ...) {
     if (delay > 0) usleep(delay);
 
     int result = 0;
+    int failure = EIO;
     pthread_mutex_lock(&fixtureLock);
-    if (request == SIOCGIFFLAGS) {
+    if (fixtureInterfaceMissing) {
+        result = -1;
+        failure = ENXIO;
+    } else if (request == SIOCGIFFLAGS) {
         fixtureReadCount++;
         if (fixtureFailReadAt == fixtureReadCount) {
             result = -1;
@@ -73,6 +79,8 @@ static int fixtureIoctl(int fd, unsigned long request, ...) {
         fixtureWriteCount++;
         if (fixtureFailWrites) {
             result = -1;
+        } else if (fixtureWritesToIgnore > 0) {
+            fixtureWritesToIgnore--;
         } else if (!fixtureIgnoreWrites) {
             fixtureFlags = interface->ifr_flags;
         }
@@ -81,7 +89,7 @@ static int fixtureIoctl(int fd, unsigned long request, ...) {
     }
     fixtureActiveIO--;
     pthread_mutex_unlock(&fixtureLock);
-    if (result < 0) errno = EIO;
+    if (result < 0) errno = failure;
     return result;
 }
 
@@ -144,6 +152,8 @@ static PingWardenMonitor *makeMonitorWithMarker(short initialFlags, BOOL markerP
     fixtureFailReadAt = 0;
     fixtureFailWrites = NO;
     fixtureIgnoreWrites = NO;
+    fixtureWritesToIgnore = 0;
+    fixtureInterfaceMissing = NO;
     fixtureIODelayMicroseconds = 0;
     fixtureActiveIO = 0;
     fixturePeakIO = 0;
@@ -196,6 +206,18 @@ static void failReadAfter(int reads) {
 static void setWriteFailure(BOOL enabled) {
     pthread_mutex_lock(&fixtureLock);
     fixtureFailWrites = enabled;
+    pthread_mutex_unlock(&fixtureLock);
+}
+
+static void setInterfaceMissing(BOOL missing) {
+    pthread_mutex_lock(&fixtureLock);
+    fixtureInterfaceMissing = missing;
+    pthread_mutex_unlock(&fixtureLock);
+}
+
+static void ignoreNextWrites(int writes) {
+    pthread_mutex_lock(&fixtureLock);
+    fixtureWritesToIgnore = writes;
     pthread_mutex_unlock(&fixtureLock);
 }
 
@@ -309,14 +331,15 @@ static void testReadbackMismatch(void) {
     fixtureIgnoreWrites = YES;
     pthread_mutex_unlock(&fixtureLock);
     CHECK(![monitor setAwdlEnabled:NO]);
-    CHECK(writeCount() == 1);
+    int writes = writeCount();
+    CHECK(writes >= 1);
     CHECK(actualFlags() & IFF_UP);
     CHECK(monitor.awdlEnabled);
     pthread_mutex_lock(&fixtureLock);
     fixtureIgnoreWrites = NO;
     pthread_mutex_unlock(&fixtureLock);
     [monitor handleInterfaceFlags:IFF_UP];
-    CHECK(writeCount() == 1);
+    CHECK(writeCount() == writes);
     CHECK([monitor getInterventionCount] == 0);
     finishMonitor(monitor);
 }
@@ -353,6 +376,47 @@ static void testCommandFailureReasons(void) {
     CHECK(![monitor setAwdlEnabled:YES]);
     CHECK(lastFailure(monitor, &posixError) == PingWardenCommandFailureShuttingDown && posixError == 0);
     closeFixtureRouteWriter();
+}
+
+static void testBriefReadbackMismatchIsRetried(void) {
+    PingWardenMonitor *monitor = makeMonitor(IFF_UP);
+    NSInteger posixError = -1;
+    ignoreNextWrites(2);
+    CHECK([monitor setAwdlEnabled:NO]);
+    CHECK(!(actualFlags() & IFF_UP));
+    CHECK(!monitor.awdlEnabled);
+    ignoreNextWrites(2);
+    CHECK([monitor setAwdlEnabled:YES]);
+    CHECK(actualFlags() & IFF_UP);
+    CHECK(lastFailure(monitor, &posixError) == PingWardenCommandFailureNone && posixError == 0);
+    finishMonitor(monitor);
+}
+
+static void testMissingInterfaceIsBlockedWhenItAppears(void) {
+    PingWardenMonitor *monitor = makeMonitor(IFF_UP);
+    monitor.reconcileIntervalMs = 30;
+    NSInteger posixError = -1;
+    setInterfaceMissing(YES);
+    CHECK([monitor setAwdlEnabled:NO]);
+    CHECK(lastFailure(monitor, &posixError) == PingWardenCommandFailureNone && posixError == 0);
+    CHECK(!monitor.awdlEnabled);
+    setInterfaceMissing(NO);
+    CHECK(waitUntil(^{ return (BOOL)!(actualFlags() & IFF_UP); }, 2.0));
+    finishMonitor(monitor);
+}
+
+static void testTurningOffWithoutTheInterfaceStopsBlocking(void) {
+    PingWardenMonitor *monitor = makeMonitor(IFF_UP);
+    monitor.reconcileIntervalMs = 30;
+    CHECK([monitor setAwdlEnabled:NO]);
+    setInterfaceMissing(YES);
+    CHECK([monitor setAwdlEnabled:YES]);
+    CHECK(monitor.awdlEnabled);
+    setActualFlags(IFF_UP);
+    setInterfaceMissing(NO);
+    usleep(100 * 1000);
+    CHECK(actualFlags() & IFF_UP);
+    finishMonitor(monitor);
 }
 
 static void testFailedDisablePreservesBlocking(void) {
@@ -638,6 +702,9 @@ int main(void) {
         testReadbackFailure();
         testReadbackMismatch();
         testCommandFailureReasons();
+        testBriefReadbackMismatchIsRetried();
+        testMissingInterfaceIsBlockedWhenItAppears();
+        testTurningOffWithoutTheInterfaceStopsBlocking();
         testFailedDisablePreservesBlocking();
         testStateReadReflectsFailureAndActualFlags();
         testRouteEnforcementAttempts();
