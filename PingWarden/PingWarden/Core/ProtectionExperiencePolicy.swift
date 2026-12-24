@@ -162,6 +162,8 @@ enum ProtectionExperiencePolicy {
         )
     }
 
+    static let interfaceMissingStatus = "On, No AWDL Interface Found"
+
     private static func statusTitle(
         for state: State,
         paused: Bool,
@@ -203,6 +205,9 @@ enum ProtectionExperiencePolicy {
         }
         if !desiredProtection && state.effectiveProtectionEnabled && state.commandInFlight {
             return "Status: Turning Off Protection"
+        }
+        if state.effectiveProtectionEnabled, state.interfaceMissing {
+            return "Status: \(interfaceMissingStatus)"
         }
         return state.effectiveProtectionEnabled
             ? "Status: Protected"

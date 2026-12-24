@@ -42,8 +42,7 @@ class PingWardenMonitor: @unchecked Sendable {
 
     private let maxXPCRetries = 3
 
-    // Three tries allow a slow helper as long as a protection command does.
-    private var helperReplyTimeout: TimeInterval = 5.0
+    private var helperReplyTimeout: TimeInterval = 2.0
 
     private var helperRetryDelay: TimeInterval = 1.0
 
@@ -442,13 +441,6 @@ class PingWardenMonitor: @unchecked Sendable {
         dispatchPrecondition(condition: .onQueue(.main))
         let problem: HelperProblem = enabling ? .protectionEnableFailed : .protectionDisableFailed
         emitTelemetry(.breadcrumb(enabling ? .protectionEnableFailed : .protectionDisableFailed))
-        // Helpers before 4.4.4 decline when awdl0 doesn't exist.
-        guard awdlInterfaceExists() else {
-            log.notice("The helper declined because awdl0 does not exist; not reporting it")
-            recordCommandFailure(.interfaceMissing)
-            return
-        }
-        recordCommandFailure(.declined)
         let didReport = LockedValue(false)
         let report: @Sendable (HelperDeclineReason, Int) -> Void = { [weak self] reason, posixError in
             let claimed = didReport.withValue { reported in
@@ -588,15 +580,6 @@ class PingWardenMonitor: @unchecked Sendable {
         return failure
     }
 
-    private func reportBundleFailure(_ failure: HelperBundleValidator.ValidationFailure, presentsErrors: Bool) {
-        if failure.isDamagedBundle {
-            recordFailure(.setupFailed, problem: .helperBundleInvalid)
-        } else {
-            recordBreadcrumb(.setupFailed)
-        }
-        reportSetupFailureOnMain(failure.userMessage, title: failure.userTitle, presentsErrors: presentsErrors)
-    }
-
     func registerHelper(
         presentsErrors: Bool = true,
         completion: (@Sendable (Bool) -> Void)? = nil
@@ -605,7 +588,12 @@ class PingWardenMonitor: @unchecked Sendable {
         recordBreadcrumb(.setupStarted)
 
         if let failure = validateHelperBundle() {
-            reportBundleFailure(failure, presentsErrors: presentsErrors)
+            recordFailure(.setupFailed, problem: .helperBundleInvalid)
+            reportSetupFailureOnMain(
+                failure.userMessage,
+                title: failure.userTitle,
+                presentsErrors: presentsErrors
+            )
             completion?(false)
             return
         }
@@ -850,8 +838,12 @@ class PingWardenMonitor: @unchecked Sendable {
         }
 
         if let failure = validateHelperBundle() {
-            reportBundleFailure(failure, presentsErrors: presentsErrors)
-            finishAfterReportedFailure()
+            reportSetupFailure(
+                failure.userMessage,
+                title: failure.userTitle,
+                presentsErrors: presentsErrors
+            )
+            finish(false)
             return
         }
         log.warning("Helper is registered but not answering; rebuilding its registration")
@@ -1123,6 +1115,7 @@ class PingWardenMonitor: @unchecked Sendable {
                     request.finish(true)
                 } else {
                     log.error("❌ Failed to disable AWDL")
+                    monitor.recordCommandFailure(.declined)
                     monitor.reportDeclinedProtectionChange(enabling: true)
                     monitor.abandonEnable(operationID)
                     PingWardenPreferences.shared.effectiveMonitoringEnabled = false
@@ -1275,9 +1268,8 @@ class PingWardenMonitor: @unchecked Sendable {
                     monitor.recordBreadcrumb(.protectionDisabled)
                 } else {
                     log.error("❌ Failed to enable AWDL")
-                    if compensating {
-                        monitor.recordCommandFailure(.declined)
-                    } else {
+                    monitor.recordCommandFailure(.declined)
+                    if !compensating {
                         monitor.reportDeclinedProtectionChange(enabling: false)
                     }
                     PingWardenPreferences.shared.lastKnownState = "unknown"
@@ -1340,7 +1332,7 @@ class PingWardenMonitor: @unchecked Sendable {
             helperStatus.withValue { $0 = status }
             statusSemaphore.signal()
         })
-        if statusSemaphore.wait(timeout: .now() + helperReplyTimeout) == .timedOut {
+        if statusSemaphore.wait(timeout: .now() + 2.0) == .timedOut {
             log.warning("Health check: getAWDLStatus timed out")
         } else if rejection.withValue({ $0 }) == nil {
             statusAnswered = true
@@ -1354,7 +1346,7 @@ class PingWardenMonitor: @unchecked Sendable {
                 helperVersion.withValue { $0 = version }
                 versionSemaphore.signal()
             })
-            if versionSemaphore.wait(timeout: .now() + helperReplyTimeout) == .timedOut {
+            if versionSemaphore.wait(timeout: .now() + 2.0) == .timedOut {
                 log.warning("Health check: getVersion timed out")
             } else if rejection.withValue({ $0 }) == nil {
                 versionAnswered = true
@@ -1713,21 +1705,14 @@ class PingWardenMonitor: @unchecked Sendable {
                 stateLock.lock()
                 let connectionFailure = _lastConnectionFailure
                 stateLock.unlock()
-                let needsApproval = refreshHelperStatus() == .requiresApproval
-                if needsApproval {
-                    recordBreadcrumb(.helperConnectionLost)
-                } else {
-                    recordFailure(.helperConnectionLost, problem: .helperConnectionLost, failure: connectionFailure)
-                }
+                recordFailure(.helperConnectionLost, problem: .helperConnectionLost, failure: connectionFailure)
                 stateLock.lock()
                 _isMonitoring = false
                 _desiredProtectionEnabled = false
                 stateLock.unlock()
                 PingWardenPreferences.shared.effectiveMonitoringEnabled = false
                 notifyStateChange()
-                reportAutomatedError(
-                    needsApproval ? ProtectionFailureCopy.setupIncomplete : ProtectionFailureCopy.lostHelperConnection
-                )
+                reportAutomatedError(ProtectionFailureCopy.lostHelperConnection)
             }
         } else {
             PingWardenPreferences.shared.effectiveMonitoringEnabled = false

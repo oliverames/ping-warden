@@ -16,6 +16,15 @@ enum ProtectionFailureCopy {
     static let repairHint = "Open Settings → Advanced and click Repair."
 
     static func message(for action: Action, failure: HelperCommandFailure?) -> String {
+        if failure == .interfaceMissing {
+            let missing = "this Mac has no AWDL interface (awdl0) right now"
+            switch action {
+            case .turnOn: return "Ping Protection could not turn on because \(missing), so there is nothing to block."
+            case .turnOff: return "Ping Protection could not turn off because \(missing). Quit Ping Warden to stop it."
+            case .pause: return "Ping Protection could not pause because \(missing). Quit Ping Warden to stop it."
+            case .startSession: return "The latency session did not start because \(missing), so there is nothing to block."
+            }
+        }
         let helperSilent = failure?.helperDidNotAnswer ?? false
         switch (action, helperSilent) {
         case (.turnOn, true):

@@ -11,7 +11,10 @@ enum HelperCommandFailure: Equatable, Sendable {
     case interfaceMissing
 
     var helperDidNotAnswer: Bool {
-        self != .declined
+        switch self {
+        case .noConnection, .timedOut, .rejected: return true
+        case .declined, .interfaceMissing: return false
+        }
     }
 
     var diagnosticDescription: String {
@@ -67,7 +70,7 @@ enum HelperRecovery {
         case .some(false):
             return InterfaceHealth(isHealthy: true, summary: "Ping Protection is on.")
         case .none:
-            return InterfaceHealth(isHealthy: true, summary: "This Mac has no awdl0 interface to block.")
+            return InterfaceHealth(isHealthy: true, summary: "This Mac has no AWDL interface (awdl0) right now, so there is nothing to block.")
         }
     }
 
