@@ -63,6 +63,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.native == 'true'
     name: Analyze Swift and Objective-C
+    # CodeQL can't trace Swift builds on macOS 27 or Xcode 27 yet: https://github.com/github/codeql/issues/22742
     runs-on: macos-26
 
     steps:

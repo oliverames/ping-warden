@@ -29,14 +29,19 @@ jobs:
   build:
     needs: scope
     if: needs.scope.outputs.native == 'true' || needs.scope.outputs.feeds == 'true'
-    runs-on: macos-26
+    # xcode-27 is GitHub's newest macOS image (macOS 27); macos-latest is still macOS 26.
+    runs-on: xcode-27
 
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Show Xcode version
-      run: xcodebuild -version
+    - name: Use the newest Xcode on the runner
+      run: |
+        xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        sw_vers
+        DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
 
     - name: Validate appcast XML
       run: |
@@ -85,6 +90,10 @@ jobs:
     - name: Test protection coordinator transitions and recovery
       if: needs.scope.outputs.native == 'true'
       run: python3 scripts/test_coordinator.py
+
+    - name: Test menus, alerts and status text
+      if: needs.scope.outputs.native == 'true'
+      run: python3 scripts/test_presentation.py --repo .
 
     - name: Test crash reporting privacy and lifecycle
       if: needs.scope.outputs.native == 'true'
@@ -161,13 +170,10 @@ jobs:
   shell-lint:
     needs: scope
     if: needs.scope.outputs.shell == 'true'
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-    - name: Install shellcheck
-      run: brew install shellcheck
 
     - name: Lint shell scripts
       run: |

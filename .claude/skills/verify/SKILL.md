@@ -1,30 +1,19 @@
 ---
 name: verify
-description: Run targeted local verification for ping-warden changes. Use before committing, when asked to verify or check a change, or before handoff in ping-warden (menu bar app, protection coordinator, monitor, privileged helper, crash reporting, release tools).
+description: Verify ping-warden changes with the tests on GitHub's macOS runners. Use before committing, when asked to verify or check a change, or before handoff in ping-warden (menu bar app, protection coordinator, monitor, privileged helper, crash reporting, release tools).
 ---
 
 # Verify ping-warden
 
-Run only the checks that cover what changed, then report them. Wrap compile-heavy commands in `apple-development:apple-dev`'s `build-slots/scripts/slot-run.sh` (`"$SLOT" ping-warden <command>`).
-
-Run `bash scripts/check.sh` as the pre-PR gate; it runs every fast check and lists failures.
+Tests and builds run on GitHub's macOS runners, not on Oliver's Macs. Don't run `swift test`, `xcodebuild test`, `make test` or the check script on a local Mac.
 
 ## Steps
 
-1. For changes to `PingWarden/PingWarden/Core`, run the package tests:
+1. Commit on a branch, push it and open a pull request. `build.yml` runs the checks on macOS 27 with the newest Xcode GitHub offers:
    ```bash
-   swift build
-   swift test
+   gh pr create --repo oliverames/ping-warden --fill
+   gh pr checks --repo oliverames/ping-warden --watch
    ```
-2. Add the script that covers the changed area. Each compiles production sources against inert fixtures, so none touches the live helper, radios, or real preferences.
-
-   | Changed area | Command |
-   |---|---|
-   | Presentation (menus, alerts, status text) | `python3 scripts/test_presentation.py --repo .` |
-   | Protection coordinator | `python3 scripts/test_coordinator.py` |
-   | Monitor | `python3 scripts/test_monitor.py` |
-   | Privileged helper | `bash scripts/test_helper.sh` |
-   | Crash reporting | `bash scripts/test_crash_reporter.sh` |
-   | Release, appcast, or Gumroad tools | `python3 scripts/test_release_tools.py` |
-
-3. Report the exact commands, exit codes, and observed output.
+2. When a check fails, read it with `gh run view <run-id> --repo oliverames/ping-warden --log-failed`, fix it and push again.
+3. The workflow runs the package tests and the presentation, helper, monitor, coordinator, crash reporter and release tool suites when native files change. Add a new suite to `build.yml` in the same pull request.
+4. Report the run link, its result and the test counts.
