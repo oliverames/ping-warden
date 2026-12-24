@@ -416,6 +416,11 @@ final class HelperBundleValidatorTests: XCTestCase {
             appBundlePath: path, helperPlistName: plistName, homeDirectory: home)
         XCTAssertEqual(failure, .unsuitableLocation(path: path))
         XCTAssertEqual(failure?.userTitle, "Move Ping Warden to Applications")
+        XCTAssertEqual(failure?.isDamagedBundle, false, "an app in the wrong folder is not a damaged app")
+        for damaged in [HelperBundleValidator.ValidationFailure.binaryMissing(path: path),
+                        .plistMissing(path: path), .binaryNotExecutable(path: path)] {
+            XCTAssertTrue(damaged.isDamagedBundle)
+        }
     }
 
     func testMovingCompleteBundleToApplicationsAllowsSetup() throws {

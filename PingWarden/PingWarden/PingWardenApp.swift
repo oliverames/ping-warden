@@ -2535,7 +2535,10 @@ struct GeneralSettingsContent: View {
 
     private var statusText: String {
         if !monitorState.isHelperRegistered { return "Not Set Up" }
-        return monitorState.isMonitoring ? "Protected" : "Not Protected"
+        guard monitorState.isMonitoring else { return "Not Protected" }
+        return protectionExperience.policyState.interfaceMissing
+            ? ProtectionExperiencePolicy.interfaceMissingStatus
+            : "Protected"
     }
 }
 

@@ -61,6 +61,7 @@ final class HelperRecoveryTests: XCTestCase {
         )
         XCTAssertTrue(missing.isHealthy)
         XCTAssertFalse(missing.summary.contains("still up"))
+        XCTAssertTrue(missing.summary.contains("right now"), "the interface can appear later")
 
         let stillUp = HelperRecovery.interfaceHealth(protectionRequested: true, interfaceUp: true)
         XCTAssertFalse(stillUp.isHealthy)
@@ -102,6 +103,15 @@ final class HelperRecoveryTests: XCTestCase {
         XCTAssertFalse(ProtectionFailureCopy.lostHelperConnection.contains("restart the app"))
     }
 
+    func testMissingInterfaceIsNamedInsteadOfBlamingTheHelper() {
+        XCTAssertFalse(HelperCommandFailure.interfaceMissing.helperDidNotAnswer)
+        for action in [ProtectionFailureCopy.Action.turnOn, .turnOff, .pause, .startSession] {
+            let copy = ProtectionFailureCopy.message(for: action, failure: .interfaceMissing)
+            XCTAssertTrue(copy.contains("no AWDL interface (awdl0) right now"), copy)
+            XCTAssertFalse(copy.contains("Repair") || copy.contains("not responding"), copy)
+        }
+    }
+
     func testFailureCopyAvoidsEmDashes() {
         let copies = [
             ProtectionFailureCopy.helperNotResponding,
@@ -109,7 +119,7 @@ final class HelperRecoveryTests: XCTestCase {
             ProtectionFailureCopy.restoreAfterReconnectFailed,
             ProtectionFailureCopy.setupIncomplete
         ] + [ProtectionFailureCopy.Action.turnOn, .turnOff, .pause, .startSession].flatMap { action in
-            [HelperCommandFailure.timedOut, .declined, nil].map { ProtectionFailureCopy.message(for: action, failure: $0) }
+            [HelperCommandFailure.timedOut, .declined, .interfaceMissing, nil].map { ProtectionFailureCopy.message(for: action, failure: $0) }
         }
         for copy in copies {
             XCTAssertFalse(copy.contains("\u{2014}"), copy)

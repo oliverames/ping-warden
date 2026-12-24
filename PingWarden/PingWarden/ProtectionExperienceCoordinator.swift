@@ -199,7 +199,8 @@ final class ProtectionExperienceCoordinator: ObservableObject {
             licenseAllowsProtection: license.canEnableProtection,
             protectionRequested: monitor.isMonitoringRequested,
             commandInFlight: transition != .idle || monitor.isProtectionCommandInFlight,
-            helperResponding: !helperSilent
+            helperResponding: !helperSilent,
+            interfaceMissing: !monitor.awdlInterfaceExists()
         )
     }
 

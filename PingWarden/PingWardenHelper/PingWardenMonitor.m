@@ -48,6 +48,10 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
 #define DEFAULT_RECONCILE_INTERVAL_MS 5000
 #define DEFAULT_RETRY_INTERVAL_MS 250
 
+// macOS can still show, or put back, the old flags for a moment after a change.
+#define CONFIRM_RETRIES 5
+#define CONFIRM_RETRY_INTERVAL_US (50 * 1000)
+
 // /var/run is cleared at boot, so a marker found at startup means an earlier helper died mid-session.
 #define DEFAULT_LOWERED_MARKER_PATH @"/var/run/com.amesvt.pingwarden.helper.awdl-lowered"
 
@@ -64,6 +68,9 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
     atomic_bool _awdlEnabledAtomic;
 
     atomic_bool _enforcementPending;
+
+    // awdl0 disappeared while this helper had it lowered; raise it once it returns.
+    atomic_bool _restorePending;
 
     dispatch_semaphore_t _ioctlThreadExitSemaphore;
     NSLock *_interfaceLock;
@@ -113,6 +120,7 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
         _msgfds[1] = INVALID_FD;
         atomic_store(&_threadRunning, false);
         atomic_store(&_enforcementPending, false);
+        atomic_store(&_restorePending, false);
         atomic_store(&_routeSocketBroken, false);
 
         atomic_store(&_interventionCount, 0);
@@ -230,7 +238,10 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
     os_log(LOG, "An earlier helper left awdl0 down; restoring it before serving");
     [_interfaceLock lock];
     if (![self ifconfig:YES]) {
-        os_log_error(LOG, "Could not restore awdl0 after an unclean exit; will retry on the next launch");
+        BOOL missing = _ifconfigErrno == ENXIO;
+        atomic_store(&_restorePending, missing);
+        os_log_error(LOG, "Could not restore awdl0 after an unclean exit; will retry %{public}s",
+                     missing ? "when it returns" : "on the next launch");
     }
     [_interfaceLock unlock];
 }
@@ -315,22 +326,28 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
 - (void)reconcileInterface {
     [_interfaceLock lock];
     BOOL pending = NO;
-    if (!_invalidating && atomic_load(&_threadRunning) && !atomic_load(&_awdlEnabledAtomic)) {
+    BOOL blocking = !atomic_load(&_awdlEnabledAtomic);
+    if (!_invalidating && atomic_load(&_threadRunning) && (blocking || atomic_load(&_restorePending))) {
         struct ifreq ifr = {0};
         strlcpy(ifr.ifr_name, TARGETIFNAM, IFNAMSIZ);
         if (ioctl(_iocfd, SIOCGIFFLAGS, &ifr) < 0) {
             if (errno == ENXIO) {
                 if (!_loggedMissingInterface) {
-                    os_log(LOG, "awdl0 does not exist on this Mac; nothing to block");
+                    os_log(LOG, "awdl0 does not exist right now; waiting for it");
                     _loggedMissingInterface = YES;
                 }
             } else {
                 os_log_error(LOG, "Error reading awdl0 flags during reconcile: %d (%s)", errno, strerror(errno));
-                pending = YES;
+                pending = blocking;
             }
         } else {
             _loggedMissingInterface = NO;
-            pending = ![self enforceBlockingForFlagsLocked:ifr.ifr_flags];
+            if (blocking) {
+                pending = ![self enforceBlockingForFlagsLocked:ifr.ifr_flags];
+            } else if ([self ifconfig:YES]) {
+                atomic_store(&_restorePending, false);
+                os_log(LOG, "awdl0 returned; restored it");
+            }
         }
     }
     atomic_store(&_enforcementPending, pending);
@@ -391,7 +408,7 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
             BOOL blocking = !atomic_load(&_awdlEnabledAtomic);
             BOOL watchRoutes = blocking && !atomic_load(&_routeSocketBroken);
             int timeout = -1;
-            if (blocking) {
+            if (blocking || atomic_load(&_restorePending)) {
                 timeout = atomic_load(&_enforcementPending) ? self.retryIntervalMs : self.reconcileIntervalMs;
             }
 
@@ -487,7 +504,7 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
         struct ifreq ifr = {0};
         strlcpy(ifr.ifr_name, TARGETIFNAM, IFNAMSIZ);
         if (ioctl(_iocfd, SIOCGIFFLAGS, &ifr) < 0) {
-            enabled = YES;
+            enabled = errno != ENXIO;
         } else if (ifr.ifr_flags & IFF_UP) {
             enabled = ![self enforceBlockingForFlagsLocked:ifr.ifr_flags];
         } else {
@@ -510,11 +527,24 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
         return NO;
     }
     BOOL success = [self ifconfig:enabled];
+    for (int retry = 0; !success && _ifconfigFailure == PingWardenCommandFailureNotConfirmed &&
+         retry < CONFIRM_RETRIES; retry++) {
+        usleep(CONFIRM_RETRY_INTERVAL_US);
+        success = [self ifconfig:enabled];
+    }
+    BOOL missing = !success && _ifconfigErrno == ENXIO;
+    if (missing) {
+        // The reconcile pass lowers awdl0 if it appears while blocking, or raises it if this helper left it down.
+        os_log(LOG, "awdl0 does not exist; accepting the request for %{public}s", enabled ? "up" : "down");
+        success = YES;
+    }
     _lastCommandFailure = success ? PingWardenCommandFailureNone : _ifconfigFailure;
     _lastCommandErrno = success ? 0 : _ifconfigErrno;
     if (success) {
         atomic_store(&_awdlEnabledAtomic, enabled);
         atomic_store(&_enforcementPending, false);
+        atomic_store(&_restorePending,
+                     missing && enabled && (_loweredByHelper || [self loweredMarkerExists]));
     }
     [_interfaceLock unlock];
     if (success) {

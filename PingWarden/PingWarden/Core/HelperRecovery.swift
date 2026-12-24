@@ -8,9 +8,13 @@ enum HelperCommandFailure: Equatable, Sendable {
     case timedOut
     case rejected(code: Int)
     case declined
+    case interfaceMissing
 
     var helperDidNotAnswer: Bool {
-        self != .declined
+        switch self {
+        case .noConnection, .timedOut, .rejected: return true
+        case .declined, .interfaceMissing: return false
+        }
     }
 
     var diagnosticDescription: String {
@@ -27,6 +31,8 @@ enum HelperCommandFailure: Equatable, Sendable {
             return "the connection to the helper failed (XPC error \(code))"
         case .declined:
             return "the helper reported a failure"
+        case .interfaceMissing:
+            return "this Mac has no awdl0 interface right now"
         }
     }
 }
@@ -64,7 +70,7 @@ enum HelperRecovery {
         case .some(false):
             return InterfaceHealth(isHealthy: true, summary: "Ping Protection is on.")
         case .none:
-            return InterfaceHealth(isHealthy: true, summary: "This Mac has no awdl0 interface to block.")
+            return InterfaceHealth(isHealthy: true, summary: "This Mac has no AWDL interface (awdl0) right now, so there is nothing to block.")
         }
     }
 

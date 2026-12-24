@@ -25,6 +25,11 @@ enum HelperBundleValidator {
             return "Ping Warden Needs to Be Reinstalled"
         }
 
+        var isDamagedBundle: Bool {
+            if case .unsuitableLocation = self { return false }
+            return true
+        }
+
         var path: String {
             switch self {
             case .unsuitableLocation(let path),

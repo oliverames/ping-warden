@@ -4,7 +4,7 @@ extension PingWardenMonitor {
         helperRetryDelay = 0.05
     }
     func harnessDefaultReplies() {
-        helperReplyTimeout = 2.0
+        helperReplyTimeout = 5.0
         helperRetryDelay = 1.0
     }
     func harnessHeldProbeReplies() {
@@ -33,6 +33,7 @@ extension PingWardenMonitor {
         repairCompletions = []
         defersProtectionReassertion = false
         lastSetupFailureMessage = nil
+        awdlInterfaceExists = { true }
     }
     var harnessConnection: NSXPCConnection? { _xpcConnection }
     var harnessRetries: Int { _xpcRetryCount }

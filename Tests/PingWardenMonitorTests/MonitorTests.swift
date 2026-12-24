@@ -19,6 +19,7 @@ extension PingWardenMonitor {
         monitor.notRegisteredGraceSeconds = 0.2
         monitor.loginItemsHandoffDelay = 0.3
         monitor.registrationRetryInterval = 0.04
+        monitor.awdlInterfaceExists = { true }
         return monitor
     }
     func harnessFastReplies() {
@@ -49,6 +50,9 @@ extension PingWardenMonitor {
     var harnessNotRegisteredSince: TimeInterval? { registrationNotRegisteredSince }
     func harnessSetNotRegisteredGrace(_ seconds: TimeInterval) { notRegisteredGraceSeconds = seconds }
     var harnessRetries: Int { _xpcRetryCount }
+    func harnessSetRetries(_ count: Int) { xpcRetryCount = count }
+    var harnessProbeAllowance: TimeInterval { 3 * helperReplyTimeout + 2 * helperRetryDelay }
+    var harnessCommandAllowance: TimeInterval { max(enableCommandTimeout, disableCommandTimeout) }
     var harnessConnection: NSXPCConnection? { _xpcConnection }
     func harnessReassert() { reassertMonitoringStateIfNeeded() }
 }
@@ -1261,6 +1265,98 @@ do {
         if case .problem(let report) = $0 { return report.problem == .protectionEnableFailed } else { return false }
     }
     check(enableProblems.isEmpty, "a superseded enable reports no enable failure: \(enableProblems)")
+}
+
+for enabling in [true, false] {
+    let monitor = PingWardenMonitor.harnessMonitor()
+    defer { monitor.harnessDispose() }
+    monitor.awdlInterfaceExists = { false }
+    FakeHelper.autoReplyVersion = "4.4.3"
+    FakeHelper.lastFailure = (3, 6)
+    let signals = LockedValue<[HelperTelemetrySignal]>([])
+    monitor.telemetryHandler = { signal in signals.withValue { $0.append(signal) } }
+    let results = LockedValue<[Bool]>([])
+    let finish: @Sendable (Bool) -> Void = { value in results.withValue { $0.append(value) } }
+    if enabling {
+        monitor.startMonitoring(persistUserPreference: false, completion: finish)
+    } else {
+        monitor.stopMonitoring(persistUserPreference: false, completion: finish)
+    }
+    take(monitor.harnessConnection!.helper, \.commands).1(false)
+    spin(until: { !results.withValue { $0 }.isEmpty }, timeout: 2)
+    spin(0.1)
+    let direction = enabling ? "on" : "off"
+    check(results.withValue { $0 } == [false], "an older helper still declines turning \(direction) without awdl0")
+    check(monitor.lastCommandFailure == .interfaceMissing,
+          "turning \(direction) without awdl0 is named as a missing interface: \(String(describing: monitor.lastCommandFailure))")
+    check(problemSignals(signals).isEmpty,
+          "turning \(direction) without awdl0 is not reported as a helper problem: \(problemSignals(signals))")
+    check(signals.withValue { $0 }.contains(.breadcrumb(enabling ? .protectionEnableFailed : .protectionDisableFailed)),
+          "turning \(direction) without awdl0 keeps its breadcrumb")
+}
+
+for missing in [true, false] {
+    let monitor = PingWardenMonitor.harnessMonitor()
+    defer { monitor.harnessDispose() }
+    let connection = confirmed(monitor)
+    monitor.awdlInterfaceExists = { !missing }
+    let signals = LockedValue<[HelperTelemetrySignal]>([])
+    monitor.telemetryHandler = { signal in signals.withValue { $0.append(signal) } }
+    let reported = LockedValue<[String]>([])
+    monitor.automatedErrorHandler = { message in reported.withValue { $0.append(message) } }
+    monitor.harnessReassert()
+    take(connection.helper, \.commands).1(false)
+    spin()
+    let expected = missing
+        ? ProtectionFailureCopy.message(for: .turnOn, failure: .interfaceMissing)
+        : ProtectionFailureCopy.restoreAfterReconnectFailed
+    check(reported.withValue { $0 } == [expected],
+          "a declined reassert with awdl0 missing=\(missing) gives the right advice: \(reported.withValue { $0 })")
+    check(problemSignals(signals).count == (missing ? 0 : 1),
+          "a declined reassert is a helper problem only when awdl0 exists: \(problemSignals(signals))")
+    check(!monitor.isMonitoringRequested, "a declined reassert ends the protection request")
+}
+
+do {
+    let monitor = PingWardenMonitor.harnessMonitor()
+    defer { monitor.harnessDispose() }
+    check(monitor.harnessProbeAllowance >= monitor.harnessCommandAllowance,
+          "Repair must not call a helper silent sooner than a command would: \(monitor.harnessProbeAllowance)s")
+}
+
+do {
+    let monitor = PingWardenMonitor.harnessMonitor()
+    defer { monitor.harnessDispose() }
+    let connection = confirmed(monitor)
+    let signals = LockedValue<[HelperTelemetrySignal]>([])
+    monitor.telemetryHandler = { signal in signals.withValue { $0.append(signal) } }
+    let reported = LockedValue<[String]>([])
+    monitor.automatedErrorHandler = { message in reported.withValue { $0.append(message) } }
+    SMAppService.fixtureStatus = .requiresApproval
+    monitor.harnessSetRetries(3)
+    connection.interruptionHandler?()
+    spin()
+    check(!monitor.isMonitoringRequested, "a helper that lost its approval ends the protection request")
+    check(reported.withValue { $0 } == [ProtectionFailureCopy.setupIncomplete],
+          "a helper that lost its approval asks for approval, not Repair: \(reported.withValue { $0 })")
+    check(problemSignals(signals).isEmpty,
+          "withdrawn approval is not reported as a lost connection: \(problemSignals(signals))")
+    check(signals.withValue { $0 }.contains(.breadcrumb(.helperConnectionLost)),
+          "withdrawn approval keeps its breadcrumb")
+}
+
+do {
+    let monitor = PingWardenMonitor.harnessMonitor()
+    defer { monitor.harnessDispose() }
+    setFixtureHelperBundle(installed: false)
+    let signals = LockedValue<[HelperTelemetrySignal]>([])
+    monitor.telemetryHandler = { signal in signals.withValue { $0.append(signal) } }
+    let results = LockedValue<[Bool]>([])
+    monitor.reregisterHelper(presentsErrors: false) { value in results.withValue { $0.append(value) } }
+    spin(until: { !results.withValue { $0 }.isEmpty }, timeout: 2)
+    check(results.withValue { $0 } == [false], "Repair with a damaged bundle fails once")
+    check(problemSignals(signals) == [.problem(HelperProblemReport(problem: .helperBundleInvalid, helperState: .enabled))],
+          "Repair with a damaged bundle reports the bundle once: \(problemSignals(signals))")
 }
 
 print("Monitor checks complete. Failures: \(failures.count)")

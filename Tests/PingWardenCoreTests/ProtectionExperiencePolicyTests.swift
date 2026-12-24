@@ -196,6 +196,31 @@ final class ProtectionExperiencePolicyTests: XCTestCase {
         XCTAssertEqual(presentation.statusTitle, "Status: Turning Off Protection")
     }
 
+    func testStatusSaysWhenThereIsNoInterfaceToBlock() {
+        var state = makeState(persistentProtectionEnabled: true, effectiveProtectionEnabled: true)
+        state.interfaceMissing = true
+        XCTAssertEqual(
+            ProtectionExperiencePolicy.presentation(for: state, now: now).statusTitle,
+            "Status: On, No AWDL Interface Found"
+        )
+        state.sessionPhase = .active
+        for trigger in [ProtectedSessionTrigger.manual, .gameMode] {
+            state.sessionTrigger = trigger
+            XCTAssertEqual(
+                ProtectionExperiencePolicy.presentation(for: state, now: now).statusTitle,
+                "Status: On, No AWDL Interface Found"
+            )
+        }
+        state.sessionPhase = .idle
+        state.sessionTrigger = nil
+        state.persistentProtectionEnabled = false
+        state.effectiveProtectionEnabled = false
+        XCTAssertEqual(
+            ProtectionExperiencePolicy.presentation(for: state, now: now).statusTitle,
+            "Status: Not Protected"
+        )
+    }
+
     func testMismatchWithoutACommandDoesNotPromiseProgress() {
         var state = makeState(persistentProtectionEnabled: true)
         XCTAssertEqual(
