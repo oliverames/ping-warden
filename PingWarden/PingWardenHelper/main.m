@@ -362,6 +362,8 @@ static void runRefusingService(NSXPCListener *listener, NSString *reason) {
 
 int main(int argc, const char * argv[]) {
     @autoreleasepool {
+        // With the next line, shows how long the signature check holds up the first reply.
+        os_log(LOG, "PingWardenHelper launched");
         BOOL isSigned = isProperlyCodeSigned();
         os_log(LOG, "PingWardenHelper v%{public}@ starting (%{public}s)",
                helperVersionString(), isSigned ? "signed" : "unsigned/ad-hoc");

@@ -48,6 +48,10 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
 #define DEFAULT_RECONCILE_INTERVAL_MS 5000
 #define DEFAULT_RETRY_INTERVAL_MS 250
 
+// macOS can still show, or put back, the old flags for a moment after a change.
+#define CONFIRM_RETRIES 5
+#define CONFIRM_RETRY_INTERVAL_US (50 * 1000)
+
 // /var/run is cleared at boot, so a marker found at startup means an earlier helper died mid-session.
 #define DEFAULT_LOWERED_MARKER_PATH @"/var/run/com.amesvt.pingwarden.helper.awdl-lowered"
 
@@ -487,7 +491,7 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
         struct ifreq ifr = {0};
         strlcpy(ifr.ifr_name, TARGETIFNAM, IFNAMSIZ);
         if (ioctl(_iocfd, SIOCGIFFLAGS, &ifr) < 0) {
-            enabled = YES;
+            enabled = errno != ENXIO;
         } else if (ifr.ifr_flags & IFF_UP) {
             enabled = ![self enforceBlockingForFlagsLocked:ifr.ifr_flags];
         } else {
@@ -510,6 +514,16 @@ _Static_assert(sizeof("awdl0") <= IFNAMSIZ, "TARGETIFNAM must fit in IFNAMSIZ");
         return NO;
     }
     BOOL success = [self ifconfig:enabled];
+    for (int retry = 0; !success && _ifconfigFailure == PingWardenCommandFailureNotConfirmed &&
+         retry < CONFIRM_RETRIES; retry++) {
+        usleep(CONFIRM_RETRY_INTERVAL_US);
+        success = [self ifconfig:enabled];
+    }
+    if (!success && _ifconfigErrno == ENXIO) {
+        // Nothing to raise now, and the reconcile pass lowers awdl0 if it appears while blocking.
+        os_log(LOG, "awdl0 does not exist; accepting the request for %{public}s", enabled ? "up" : "down");
+        success = YES;
+    }
     _lastCommandFailure = success ? PingWardenCommandFailureNone : _ifconfigFailure;
     _lastCommandErrno = success ? 0 : _ifconfigErrno;
     if (success) {

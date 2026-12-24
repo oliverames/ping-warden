@@ -35,7 +35,7 @@ enum HelperFailureReason: String, Sendable {
         case .timedOut: self = .timedOut
         case .noConnection: self = .noConnection
         case .rejected: self = .xpcError
-        case .declined: self = .declined
+        case .declined, .interfaceMissing: self = .declined
         }
     }
 }
@@ -139,7 +139,7 @@ struct HelperProblemReport: Equatable, Sendable {
         guard helperState == .notFound || helperState == .notRegistered else { return true }
         switch failure {
         case .rejected?, .noConnection?: return false
-        case .timedOut?, .declined?, nil: return true
+        case .timedOut?, .declined?, .interfaceMissing?, nil: return true
         }
     }
 

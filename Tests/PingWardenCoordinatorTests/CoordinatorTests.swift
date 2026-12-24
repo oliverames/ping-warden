@@ -577,6 +577,8 @@ do {
 do {
     MainActor.assumeIsolated { resetAll() }
     FakeHelper.answersStatus = false
+    monitor.harnessDefaultReplies()
+    defer { monitor.harnessFastReplies() }
     let result = LockedValue<(Bool, String)?>(nil)
     let started = Date()
     _ = monitor.harnessConnection
@@ -619,7 +621,7 @@ do {
     monitor.harnessConnection?.failProxies(code: xpcConnectionInvalid)
     spin(until: { result.withValue { $0 } != nil }, timeout: 3)
     check(result.withValue { $0 } == false, "Cross-lane: a rejected probe reports the helper silent")
-    check(Date().timeIntervalSince(started) < 1, "Cross-lane: a rejected probe does not wait out the two-second timeout")
+    check(Date().timeIntervalSince(started) < 1, "Cross-lane: a rejected probe does not wait out the reply timeout")
     check(monitor.lastConnectionFailure == .rejected(code: xpcConnectionInvalid), "Cross-lane: the rejection is kept for messages")
     monitor.harnessFastReplies()
 }

@@ -8,6 +8,7 @@ enum HelperCommandFailure: Equatable, Sendable {
     case timedOut
     case rejected(code: Int)
     case declined
+    case interfaceMissing
 
     var helperDidNotAnswer: Bool {
         self != .declined
@@ -27,6 +28,8 @@ enum HelperCommandFailure: Equatable, Sendable {
             return "the connection to the helper failed (XPC error \(code))"
         case .declined:
             return "the helper reported a failure"
+        case .interfaceMissing:
+            return "this Mac has no awdl0 interface right now"
         }
     }
 }

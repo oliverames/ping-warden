@@ -19,6 +19,7 @@ enum ProtectionExperiencePolicy {
         var protectionRequested: Bool
         var commandInFlight: Bool
         var helperResponding: Bool
+        var interfaceMissing: Bool
 
         init(
             helperAvailable: Bool,
@@ -30,7 +31,8 @@ enum ProtectionExperiencePolicy {
             licenseAllowsProtection: Bool = true,
             protectionRequested: Bool = false,
             commandInFlight: Bool = false,
-            helperResponding: Bool = true
+            helperResponding: Bool = true,
+            interfaceMissing: Bool = false
         ) {
             self.helperAvailable = helperAvailable
             self.persistentProtectionEnabled = persistentProtectionEnabled
@@ -42,6 +44,7 @@ enum ProtectionExperiencePolicy {
             self.protectionRequested = protectionRequested
             self.commandInFlight = commandInFlight
             self.helperResponding = helperResponding
+            self.interfaceMissing = interfaceMissing
         }
     }
 
