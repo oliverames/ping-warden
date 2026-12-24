@@ -6,7 +6,7 @@ This update gives a slow helper more time to confirm turning Ping Protection on 
 
 - On some Macs the helper takes 5 to 10 seconds to confirm a request, so Ping Warden could report that turning Ping Protection on or off had failed even though the helper went on to agree. Ping Warden now waits up to 15 seconds for the helper to confirm either one. If the helper still hasn't answered, turning protection on or off takes longer to report a failure than before.
 - Repair, the check after your Mac wakes, the helper test in Settings, and the Control Center control now give a slow helper more time too, so Repair is less likely to ask you to approve the helper again when it only needed longer.
-- On a Mac with no AWDL interface at the moment, Ping Protection can now be turned on and off instead of failing. Ping Warden says that no AWDL interface was found, and blocks the interface if it appears.
+- On a Mac with no AWDL interface at the moment, Ping Protection can now be turned on and off instead of failing. Ping Warden says that no AWDL interface was found, and blocks the interface if it appears. If the interface disappears while Ping Protection holds it down and you then turn protection off, the helper turns the interface back on when it returns.
 - If a change to the AWDL interface doesn't show right away, the helper now tries again for a moment before it reports a failure.
 - If the helper's approval is withdrawn while Ping Protection is on, Ping Warden now asks you to finish setup instead of suggesting Repair.
 

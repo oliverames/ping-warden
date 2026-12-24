@@ -1619,7 +1619,10 @@ class PingWardenMonitor: @unchecked Sendable {
                     monitor.notifyStateChange()
                 } else {
                     log.error("Failed to reassert AWDL blocking state after reconnect")
-                    monitor.recordFailure(nil, problem: .protectionReassertFailed, failure: .declined)
+                    let interfaceMissing = !monitor.awdlInterfaceExists()
+                    if !interfaceMissing {
+                        monitor.recordFailure(nil, problem: .protectionReassertFailed, failure: .declined)
+                    }
                     monitor.stateLock.lock()
                     monitor._isMonitoring = false
                     monitor._confirmedMonitoring = false
@@ -1628,7 +1631,9 @@ class PingWardenMonitor: @unchecked Sendable {
                     PingWardenPreferences.shared.effectiveMonitoringEnabled = false
                     PingWardenPreferences.shared.lastKnownState = "unknown"
                     monitor.notifyStateChange()
-                    monitor.reportAutomatedError(ProtectionFailureCopy.restoreAfterReconnectFailed)
+                    monitor.reportAutomatedError(interfaceMissing
+                        ? ProtectionFailureCopy.message(for: .turnOn, failure: .interfaceMissing)
+                        : ProtectionFailureCopy.restoreAfterReconnectFailed)
                 }
             }
         })
