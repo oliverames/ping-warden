@@ -419,6 +419,58 @@ static void testTurningOffWithoutTheInterfaceStopsBlocking(void) {
     finishMonitor(monitor);
 }
 
+static void testInterfaceLeftDownIsRestoredWhenItReturns(void) {
+    PingWardenMonitor *monitor = makeMonitor(IFF_UP);
+    monitor.reconcileIntervalMs = 30;
+    CHECK([monitor setAwdlEnabled:NO]);
+    setInterfaceMissing(YES);
+    CHECK([monitor setAwdlEnabled:YES]);
+    CHECK(markerExists());
+    setInterfaceMissing(NO);
+    CHECK(waitUntil(^{ return (BOOL)(!!(actualFlags() & IFF_UP) && !markerExists()); }, 2.0));
+    int writes = writeCount();
+    setActualFlags(0);
+    usleep(100 * 1000);
+    CHECK(writeCount() == writes);
+    CHECK([monitor getInterventionCount] == 0);
+    finishMonitor(monitor);
+}
+
+static void testTurningOnAgainCancelsThePendingRestore(void) {
+    PingWardenMonitor *monitor = makeMonitor(IFF_UP);
+    monitor.reconcileIntervalMs = 30;
+    CHECK([monitor setAwdlEnabled:NO]);
+    setInterfaceMissing(YES);
+    CHECK([monitor setAwdlEnabled:YES]);
+    CHECK([monitor setAwdlEnabled:NO]);
+    int writes = writeCount();
+    setInterfaceMissing(NO);
+    usleep(100 * 1000);
+    CHECK(writeCount() == writes);
+    CHECK(!(actualFlags() & IFF_UP));
+    CHECK([monitor setAwdlEnabled:YES]);
+    CHECK(actualFlags() & IFF_UP);
+    finishMonitor(monitor);
+}
+
+static void testRelaunchWithoutTheInterfaceRestoresItWhenItReturns(void) {
+    PingWardenMonitor *monitor = makeMonitor(IFF_UP);
+    CHECK([monitor setAwdlEnabled:NO]);
+    setInterfaceMissing(YES);
+    [monitor invalidate];
+    [monitor restoreInterfaceIfLowered];
+    closeFixtureRouteWriter();
+    CHECK(markerExists());
+
+    monitor = [[PingWardenMonitor alloc] initWithLoweredMarkerPath:@(fixtureMarkerPath)];
+    monitor.reconcileIntervalMs = 30;
+    [monitor wakePoller];
+    setInterfaceMissing(NO);
+    CHECK(waitUntil(^{ return (BOOL)(!!(actualFlags() & IFF_UP) && !markerExists()); }, 2.0));
+    finishMonitor(monitor);
+    removeMarker();
+}
+
 static void testFailedDisablePreservesBlocking(void) {
     PingWardenMonitor *monitor = makeMonitor(IFF_UP);
     CHECK([monitor setAwdlEnabled:NO]);
@@ -705,6 +757,9 @@ int main(void) {
         testBriefReadbackMismatchIsRetried();
         testMissingInterfaceIsBlockedWhenItAppears();
         testTurningOffWithoutTheInterfaceStopsBlocking();
+        testInterfaceLeftDownIsRestoredWhenItReturns();
+        testTurningOnAgainCancelsThePendingRestore();
+        testRelaunchWithoutTheInterfaceRestoresItWhenItReturns();
         testFailedDisablePreservesBlocking();
         testStateReadReflectsFailureAndActualFlags();
         testRouteEnforcementAttempts();

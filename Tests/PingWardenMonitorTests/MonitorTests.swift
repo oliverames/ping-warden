@@ -1295,6 +1295,28 @@ for enabling in [true, false] {
           "turning \(direction) without awdl0 keeps its breadcrumb")
 }
 
+for missing in [true, false] {
+    let monitor = PingWardenMonitor.harnessMonitor()
+    defer { monitor.harnessDispose() }
+    let connection = confirmed(monitor)
+    monitor.awdlInterfaceExists = { !missing }
+    let signals = LockedValue<[HelperTelemetrySignal]>([])
+    monitor.telemetryHandler = { signal in signals.withValue { $0.append(signal) } }
+    let reported = LockedValue<[String]>([])
+    monitor.automatedErrorHandler = { message in reported.withValue { $0.append(message) } }
+    monitor.harnessReassert()
+    take(connection.helper, \.commands).1(false)
+    spin()
+    let expected = missing
+        ? ProtectionFailureCopy.message(for: .turnOn, failure: .interfaceMissing)
+        : ProtectionFailureCopy.restoreAfterReconnectFailed
+    check(reported.withValue { $0 } == [expected],
+          "a declined reassert with awdl0 missing=\(missing) gives the right advice: \(reported.withValue { $0 })")
+    check(problemSignals(signals).count == (missing ? 0 : 1),
+          "a declined reassert is a helper problem only when awdl0 exists: \(problemSignals(signals))")
+    check(!monitor.isMonitoringRequested, "a declined reassert ends the protection request")
+}
+
 do {
     let monitor = PingWardenMonitor.harnessMonitor()
     defer { monitor.harnessDispose() }
