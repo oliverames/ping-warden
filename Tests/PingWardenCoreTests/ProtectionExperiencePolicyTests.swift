@@ -204,7 +204,7 @@ final class ProtectionExperiencePolicyTests: XCTestCase {
             "Status: On, No AWDL Interface Found"
         )
         state.sessionPhase = .active
-        for trigger in [ProtectionExperiencePolicy.SessionTrigger.manual, .gameMode] {
+        for trigger in [ProtectedSessionTrigger.manual, .gameMode] {
             state.sessionTrigger = trigger
             XCTAssertEqual(
                 ProtectionExperiencePolicy.presentation(for: state, now: now).statusTitle,
