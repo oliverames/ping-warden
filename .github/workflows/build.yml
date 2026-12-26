@@ -6,9 +6,18 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  # Pull requests cancel their replaced runs. Runs on main are never cancelled, because each checks only what its own push changed.
+  group: build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   scope:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       native: ${{ steps.scope.outputs.native }}
       site: ${{ steps.scope.outputs.site }}
@@ -31,6 +40,7 @@ jobs:
     if: needs.scope.outputs.native == 'true' || needs.scope.outputs.feeds == 'true'
     # xcode-27 is GitHub's newest macOS image (macOS 27); macos-latest is still macOS 26.
     runs-on: xcode-27
+    timeout-minutes: 30
 
     steps:
     - name: Checkout
@@ -159,6 +169,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.native == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container: swift:5.10
     steps:
     - name: Checkout
@@ -171,6 +182,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.shell == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

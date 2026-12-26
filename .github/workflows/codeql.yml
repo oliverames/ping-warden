@@ -12,9 +12,15 @@ permissions:
   contents: read
   security-events: write
 
+concurrency:
+  # Pull requests cancel their replaced runs. Runs on main are never cancelled, because each checks only what its own push changed.
+  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   scope:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       native: ${{ steps.scope.outputs.native }}
       site: ${{ steps.scope.outputs.site }}
@@ -37,6 +43,7 @@ jobs:
     if: needs.scope.outputs.site == 'true'
     name: Analyze website worker and release tooling
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
@@ -65,6 +72,7 @@ jobs:
     name: Analyze Swift and Objective-C
     # CodeQL can't trace Swift builds on macOS 27 or Xcode 27 yet: https://github.com/github/codeql/issues/22742
     runs-on: macos-26
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
