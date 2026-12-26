@@ -8,9 +8,13 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: site-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   site:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: npm ci --prefix Site
@@ -22,6 +26,7 @@ jobs:
     needs: site
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: npm ci --prefix Site
